@@ -1,0 +1,161 @@
+"use server";
+
+import { randomUUID } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { requireAdminPermission } from "@/lib/auth";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { CjApiError, cjAdapter } from "@/lib/integrations/suppliers/cj";
+import { ensureCjAccessToken } from "@/lib/integrations/suppliers/cj/auth";
+import type { CjProductSummary } from "@/lib/integrations/suppliers/cj/products";
+import { persistCjCredentials, readCjCredentials } from "@/lib/integrations/suppliers/cj/vault";
+import { normalizeCjProductDetail, type CjProductImportDetail } from "@/lib/integrations/suppliers/cj/normalize";
+import { signCjShippingQuote } from "@/lib/integrations/suppliers/cj/shipping-quote-proof";
+
+function errorCode(error: unknown) {
+  if (error instanceof CjApiError) return `CJ_${error.kind.toUpperCase()}_${error.code ?? "UNKNOWN"}`;
+  if (error instanceof Error && /^CJ_[A-Z0-9_]+$/.test(error.message)) return error.message;
+  return "CJ_REQUEST_FAILED";
+}
+
+function errorMessage(error: unknown) {
+  if (error instanceof Error && error.message === "CJ_CONNECTION_NOT_VERIFIED") return "اختبر اتصال CJ من لوحة المنصات قبل البحث أو طلب التسعير.";
+  if (error instanceof CjApiError) {
+    if (error.kind === "credentials") return "بيانات CJ غير صالحة أو انتهت صلاحية الرمز. تحقق من API Key ثم أعد حفظه.";
+    if (error.kind === "permission") return "رفض CJ الطلب لهذه الصلاحية. راجع حالة API في حساب CJ.";
+    if (error.kind === "rate_limit") return "تجاوز الطلب حد الاستخدام لدى CJ. انتظر قليلًا ثم أعد المحاولة.";
+    if (error.kind === "network") return "تعذر الوصول إلى خادم CJ. تحقق من اتصال الخادم ثم أعد المحاولة.";
+    return "أعاد CJ خطأ أثناء الطلب. لم تُعرض تفاصيله أو بيانات الربط في المتصفح.";
+  }
+  return "تعذر تنفيذ الطلب. تحقق من مفتاح التشفير واتصال الخادم وإعداد Migration 0109.";
+}
+
+async function getSession(requireVerified = true) {
+  if (requireVerified) {
+    const admin = createAdminClient();
+    if (!admin) throw new Error("CJ_SERVICE_ROLE_UNAVAILABLE");
+    const { data, error } = await admin.from("global_dropship_providers").select("integration_status").eq("id", "cj").maybeSingle();
+    if (error || data?.integration_status !== "connected") throw new Error("CJ_CONNECTION_NOT_VERIFIED");
+  }
+  const stored = await readCjCredentials();
+  if (!stored) throw new Error("CJ_CREDENTIALS_MISSING");
+  return ensureCjAccessToken(stored);
+}
+
+export async function testCjProviderConnection() {
+  const { db } = await requireAdminPermission("system.manage", "/admin/dropshipping");
+  try {
+    const auth = await getSession(false);
+    const result = await cjAdapter.search(auth.credentials, "", 1);
+    if (auth.changed || result.tokenChanged) await persistCjCredentials(result.credentials);
+    const { error } = await db.rpc("set_global_provider_connection_status", { p_provider_id: "cj", p_status: "connected", p_error_code: null });
+    if (error) return { ok: false, message: "نجح طلب CJ لكن تعذر حفظ حالة الاتصال. تحقق من Migration 0109 وصلاحيات النظام." };
+    revalidatePath("/admin/dropshipping");
+    return { ok: true, message: "نجح اختبار CJ الفعلي من الخادم عبر طلب قائمة المنتجات." };
+  } catch (error) {
+    await db.rpc("set_global_provider_connection_status", { p_provider_id: "cj", p_status: "error", p_error_code: errorCode(error) });
+    revalidatePath("/admin/dropshipping");
+    return { ok: false, message: errorMessage(error) };
+  }
+}
+
+export async function removeCjProviderCredentials() {
+  const { db } = await requireAdminPermission("system.manage", "/admin/dropshipping");
+  const { error } = await db.rpc("remove_global_provider_credential", { p_provider_id: "cj" });
+  if (error) return { ok: false, message: "تعذر حذف بيانات CJ. تحقق من Migration 0109 وصلاحية إدارة النظام." };
+  revalidatePath("/admin/dropshipping");
+  return { ok: true, message: "حُذفت بيانات الربط المحلية المشفرة من Matjark." };
+}
+
+export type CjProductSearchResult = { id: string; name: string; sku: string; image: string | null; price: string | null };
+
+export async function searchCjCatalog(keyword: string, page = 1): Promise<{ ok: boolean; message: string; products?: CjProductSearchResult[]; total?: number }> {
+  await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
+  const query = String(keyword ?? "").trim().slice(0, 200);
+  if (query.length < 2 || !Number.isInteger(page) || page < 1 || page > 1000) return { ok: false, message: "أدخل كلمتين على الأقل وحدد صفحة صحيحة." };
+  try {
+    const auth = await getSession();
+    const result = await cjAdapter.search(auth.credentials, query, page);
+    if (auth.changed || result.tokenChanged) await persistCjCredentials(result.credentials);
+    const products = result.products.map((row: CjProductSummary) => ({
+      id: String(row.pid ?? "").slice(0, 200),
+      name: String(row.productNameEn ?? row.productName ?? "").slice(0, 200),
+      sku: String(row.productSku ?? "").slice(0, 200),
+      image: String(row.productImage ?? row.bigImage ?? "").slice(0, 1000) || null,
+      price: row.sellPrice === undefined || row.sellPrice === null ? null : String(row.sellPrice).slice(0, 40),
+    })).filter(row => row.id && row.name);
+    return { ok: true, message: "تم جلب النتائج من واجهة CJ الفعلية.", products, total: result.total };
+  } catch (error) { return { ok: false, message: errorMessage(error) }; }
+}
+
+export async function loadCjProductImportDetail(pid: string): Promise<{ ok: boolean; message: string; product?: CjProductImportDetail }> {
+  await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
+  const id = String(pid ?? "").trim().slice(0, 200);
+  if (!id) return { ok: false, message: "معرّف منتج CJ غير صالح." };
+  try {
+    const auth = await getSession();
+    const result = await cjAdapter.product(auth.credentials, id);
+    if (auth.changed || result.tokenChanged) await persistCjCredentials(result.credentials);
+    return { ok: true, message: "تم جلب تفاصيل المنتج ومتغيراته من CJ.", product: normalizeCjProductDetail(result.product, id) };
+  } catch (error) { return { ok: false, message: errorMessage(error) }; }
+}
+
+export async function copyCjProductImages(imageUrls: string[]): Promise<{ ok: boolean; message: string; urls?: string[] }> {
+  await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
+  const urls = [...new Set((Array.isArray(imageUrls) ? imageUrls : []).map(value => String(value).trim()).filter(Boolean))].slice(0, 12);
+  if (!urls.length) return { ok: false, message: "لا توجد صور لنسخها." };
+  const admin = createAdminClient();
+  if (!admin) return { ok: false, message: "خدمة التخزين الخادمية غير مهيأة." };
+  const copied: string[] = [];
+  try {
+    for (const raw of urls) {
+      const url = new URL(raw);
+      if (url.protocol !== "https:" || !(url.hostname === "cjdropshipping.com" || url.hostname.endsWith(".cjdropshipping.com")) || url.username || url.password) throw new Error("CJ_IMAGE_HOST_NOT_ALLOWED");
+      const response = await fetch(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000) });
+      const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+      const extension = contentType === "image/jpeg" ? "jpg" : contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : null;
+      if (!response.ok || !extension || Number(response.headers.get("content-length") ?? 0) > 8 * 1024 * 1024) throw new Error("CJ_IMAGE_RESPONSE_INVALID");
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (!bytes.length || bytes.length > 8 * 1024 * 1024) throw new Error("CJ_IMAGE_TOO_LARGE");
+      const path = `admin/global-imports/${randomUUID()}.${extension}`;
+      const { error } = await admin.storage.from("product-media").upload(path, bytes, { contentType, upsert: false, cacheControl: "31536000" });
+      if (error) throw new Error("CJ_IMAGE_STORAGE_FAILED");
+      copied.push(admin.storage.from("product-media").getPublicUrl(path).data.publicUrl);
+    }
+    return { ok: true, message: `تم نسخ ${copied.length} صورة إلى مساحة صور المنتجات.`, urls: copied };
+  } catch {
+    const paths = copied.map(value => value.split("/storage/v1/object/public/product-media/")[1]).filter(Boolean);
+    if (paths.length) await admin.storage.from("product-media").remove(paths).catch(() => undefined);
+    return { ok: false, message: "تعذر نسخ صور CJ. تحقق من مصدر الصور ومساحة التخزين ثم حاول مرة أخرى." };
+  }
+}
+
+export async function getCjShippingQuote(input: { originCountry: string; destinationCountry: string; variantId: string; quantity: number }) {
+  await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
+  try {
+    const auth = await getSession();
+    const result = await cjAdapter.shipping(auth.credentials, input);
+    if (auth.changed || result.tokenChanged) await persistCjCredentials(result.credentials);
+    return { ok: true, message: "تم طلب سعر الشحن من CJ.", methods: result.methods.slice(0, 30).map(method => {
+      const name = String(method.logisticName ?? "").slice(0, 120);
+      const costUsd = method.logisticPrice === undefined ? null : String(method.logisticPrice);
+      const eta = String(method.logisticAging ?? "").slice(0, 40);
+      return { name, costUsd, eta, ...(costUsd && name ? { proof: signCjShippingQuote({ originCountry: input.originCountry, destinationCountry: input.destinationCountry, variantId: input.variantId, method: name, costUsd }) } : {}) };
+    }) };
+  } catch (error) { return { ok: false, message: errorMessage(error), methods: [] }; }
+}
+
+export async function refreshCjVariantInventory(variantId: string) {
+  await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
+  try {
+    const auth = await getSession();
+    const result = await cjAdapter.inventory(auth.credentials, String(variantId ?? "").trim().slice(0, 200));
+    if (auth.changed || result.tokenChanged) await persistCjCredentials(result.credentials);
+    return { ok: true, message: "تم تحديث المخزون من CJ.", warehouses: result.inventory.slice(0, 30).map(row => ({
+      id: row.areaId == null ? null : String(row.areaId).slice(0, 40),
+      countryCode: String(row.countryCode ?? "").toUpperCase(),
+      warehouse: String(row.areaEn ?? row.areaId ?? "").slice(0, 100),
+      quantity: Math.max(0, Number(row.totalInventoryNum ?? 0) || 0),
+    })) };
+  } catch (error) { return { ok: false, message: errorMessage(error), warehouses: [] }; }
+}
+

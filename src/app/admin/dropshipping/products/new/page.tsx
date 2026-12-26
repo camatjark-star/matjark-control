@@ -1,0 +1,22 @@
+import Link from "next/link";
+import { ArrowRight } from "lucide-react";
+import { requireAdminPermission } from "@/lib/auth";
+import { localized } from "@/lib/marketplace";
+import { GlobalProductForm } from "@/components/admin/dropshipping-forms";
+
+export const dynamic = "force-dynamic";
+
+export default async function NewGlobalProductPage() {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
+  const [{ data: suppliers, error: suppliersError }, { data: categories, error: categoriesError }] = await Promise.all([
+    db.from("global_dropship_suppliers").select("id,provider_id,display_name,status").order("display_name"),
+    db.from("categories").select("id,name").eq("is_active", true).order("sort_order").limit(200),
+  ]);
+  const categoryOptions = (categories ?? []).map(category=>({id:category.id,name:localized(category.name as never)}));
+  return <section dir="rtl" className="mx-auto grid max-w-5xl gap-5">
+    <header><Link href="/admin/dropshipping/products" className="inline-flex items-center gap-2 text-xs font-bold text-[var(--muted)]"><ArrowRight size={14}/>العودة إلى المنتجات العالمية</Link><h1 className="mt-2 text-2xl font-black">استيراد منتج عالمي للمراجعة</h1><p className="mt-1 text-sm leading-6 text-[var(--muted)]">احفظ بيانات المصدر كما وردت، وأدخل العرض العربي يدويًا عند الحاجة. المنتج يبقى مخفيًا حتى الاعتماد.</p></header>
+    {suppliersError || categoriesError ? <p role="alert" className="rounded-xl bg-orange-50 p-4 text-sm text-orange-900">تعذر تحميل الموردين أو التصنيفات.</p> : null}
+    {!suppliers?.length ? <p role="status" className="rounded-xl bg-orange-50 p-4 text-sm">أضف موردًا أولًا من <Link href="/admin/dropshipping" className="font-bold underline">مركز الدروب شيبنج</Link>.</p> : null}
+    <GlobalProductForm suppliers={suppliers ?? []} categories={categoryOptions}/>
+  </section>;
+}
