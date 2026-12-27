@@ -4,7 +4,8 @@ import { useActionState, useEffect, useRef, useState, startTransition, useTransi
 import type { ReactNode } from "react";
 import {
   createGlobalProduct, createGlobalSupplier, recordGlobalFinancialEntry, recordManualGlobalPurchase, saveGlobalPriceRule,
-  reviewGlobalPurchase, saveGlobalProviderCredentials, setGlobalProductStatus,
+  reviewGlobalPurchase, saveGlobalProviderCredentials, saveGlobalShippingChargeRate, setGlobalProductStatus, updateGlobalProductPresentation,
+  setGlobalCategoryStoreStatus,
   updateGlobalTracking, retryGlobalJob, setGlobalSupplierStatus, testAliExpressProviderConnection, disconnectAliExpressProvider, testPendingProviderConnection, disconnectPendingProvider,
 } from "@/app/admin/dropshipping/actions";
 import { createClient } from "@/lib/supabase/browser";
@@ -12,6 +13,7 @@ import { uploadImageFile } from "@/lib/media/upload-image-client";
 import { copyCjProductImages, getCjShippingQuote, loadCjProductImportDetail, refreshCjVariantInventory, removeCjProviderCredentials, searchCjCatalog, testCjProviderConnection } from "@/app/admin/dropshipping/cj-actions";
 import type { CjProductImportDetail } from "@/lib/integrations/suppliers/cj/normalize";
 import type { CjProductSearchResult } from "@/app/admin/dropshipping/cj-actions";
+import { AliExpressProductImport } from "@/components/admin/aliexpress-product-import";
 
 type State = { ok: boolean; message: string } | null;
 type FormAction = (form: FormData) => Promise<{ ok: boolean; message: string }>;
@@ -130,9 +132,8 @@ type CjImportApply = {
 };
 
 function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: { id: string; display_name: string }[]; categories: { id: string; name: string }[]; onApply: (value: CjImportApply) => void }) {
-  const [supplierId, setSupplierId] = useState(suppliers[0]?.id ?? "");
+  const [supplierId, setSupplierId] = useState("");
   const [keyword, setKeyword] = useState("");
-  const [products, setProducts] = useState<CjProductSearchResult[]>([]);
   const [rawProducts, setRawProducts] = useState<CjProductSearchResult[]>([]);
   const [selectedSearchIds, setSelectedSearchIds] = useState<string[]>([]);
   const [categoryId, setCategoryId] = useState("");
@@ -157,26 +158,22 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
   const [batchProgress, setBatchProgress] = useState(0);
   const [batchRemainingSeconds, setBatchRemainingSeconds] = useState<number | null>(null);
   const [busy, startTransition] = useTransition();
-  useEffect(() => {
-    const minimum = minPrice === "" ? null : Number(minPrice);
-    const maximum = maxPrice === "" ? null : Number(maxPrice);
-    const filtered = rawProducts.filter(product => {
-      const price = product.price == null ? null : Number(product.price);
-      if (minimum !== null && (price === null || price < minimum)) return false;
-      if (maximum !== null && (price === null || price > maximum)) return false;
-      if (onlyDiscount && !(Number(product.discountPercent ?? 0) > 0)) return false;
-      if (onlyFreeShipping && product.freeShipping !== true) return false;
-      return true;
-    });
-    const sorted = [...filtered].sort((left, right) => {
-      if (sortBy === "price_asc") return (Number(left.price) || Number.POSITIVE_INFINITY) - (Number(right.price) || Number.POSITIVE_INFINITY);
-      if (sortBy === "price_desc") return (Number(right.price) || 0) - (Number(left.price) || 0);
-      if (sortBy === "discount") return (right.discountPercent ?? 0) - (left.discountPercent ?? 0);
-      if (sortBy === "best_selling") return (right.salesCount ?? 0) - (left.salesCount ?? 0);
-      return 0;
-    });
-    setProducts(sorted);
-  }, [rawProducts, sortBy, minPrice, maxPrice, onlyDiscount, onlyFreeShipping]);
+  const minimum = minPrice === "" ? null : Number(minPrice);
+  const maximum = maxPrice === "" ? null : Number(maxPrice);
+  const products = [...rawProducts.filter(product => {
+    const price = product.price == null ? null : Number(product.price);
+    if (minimum !== null && (price === null || price < minimum)) return false;
+    if (maximum !== null && (price === null || price > maximum)) return false;
+    if (onlyDiscount && !(Number(product.discountPercent ?? 0) > 0)) return false;
+    if (onlyFreeShipping && product.freeShipping !== true) return false;
+    return true;
+  })].sort((left, right) => {
+    if (sortBy === "price_asc") return (Number(left.price) || Number.POSITIVE_INFINITY) - (Number(right.price) || Number.POSITIVE_INFINITY);
+    if (sortBy === "price_desc") return (Number(right.price) || 0) - (Number(left.price) || 0);
+    if (sortBy === "discount") return (right.discountPercent ?? 0) - (left.discountPercent ?? 0);
+    if (sortBy === "best_selling") return (right.salesCount ?? 0) - (left.salesCount ?? 0);
+    return 0;
+  });
 
   const selectedVariants = detail?.variants.filter(variant => selectedVariantIds.includes(variant.id)) ?? [];
   const canApply = Boolean(detail && supplierId && Number(fxRate) > 0 && Number(profitPerPieceUsd) >= 0 && selectedVariants.length > 0 && selectedVariants.every(variant =>
@@ -189,7 +186,6 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
       setMessage(result.message);
       const found = result.products ?? [];
       setRawProducts(found);
-      setProducts(found);
       setPage(nextPage);
       setTotal(result.total ?? 0);
       setDetail(null);
@@ -244,20 +240,21 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
 
   async function publishSelectedCjProducts() {
     if (!selectedSearchIds.length) {
-      setMessage("حدد منتجًا واحدًا على الأقل للنشر.");
+      setMessage("حدد منتجًا واحدًا على الأقل للاستيراد.");
       return;
     }
     if (!supplierId || Number(fxRate) <= 0 || Number(profitPerPieceUsd) < 0) {
-      setMessage("أدخل المورد وسعر الدولار ومكسب القطعة قبل النشر.");
+      setMessage("اختر المورد وأدخل سعر الصرف ومكسب القطعة قبل الاستيراد.");
       return;
     }
     setBatchBusy(true);
     setBatchProgress(0);
     setBatchRemainingSeconds(null);
     const startedAt = Date.now();
-    let published = 0;
+    let imported = 0;
     let failed = 0;
     let processedVariants = 0;
+    const failureDetails: string[] = [];
     const selectedDetailCounts = await Promise.all(selectedSearchIds.map(async productId => {
       const detail = await loadCjProductImportDetail(productId);
       return detail.product?.variants.length ?? 0;
@@ -267,12 +264,13 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
       const productId = selectedSearchIds[index];
       try {
         const detailResult = await loadCjProductImportDetail(productId);
-        if (!detailResult.product) throw new Error("CJ_DETAIL_MISSING");
+        if (!detailResult.product) throw new Error(detailResult.message || "تعذر جلب تفاصيل المنتج من CJ.");
         const detail = detailResult.product;
         const copied = await copyCjProductImages(detail.images);
+        if (!copied.ok || !copied.urls?.length) throw new Error(copied.message || "تعذر نسخ صور المنتج إلى تخزين المتجر.");
         const imageUrls = copied.urls ?? [];
         const baseCost = detail.price ?? detail.variants.find(variant => variant.price)?.price ?? "";
-        if (!baseCost) throw new Error("CJ_COST_MISSING");
+        if (!baseCost) throw new Error("سعر المورد غير متاح لهذا المنتج.");
         const variants: Record<string, unknown>[] = [];
         for (const variant of detail.variants) {
           processedVariants += 1;
@@ -330,15 +328,16 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
         data.set("eta_days_min", "7");
         data.set("eta_days_max", "30");
         data.set("images", imageUrls.join("\n"));
-        data.set("original_payload_json", JSON.stringify({ provider: "cj", import_method: "cj_api", product: detail, variants: detail.variants }));
+        data.set("original_payload_json", JSON.stringify({ provider: "cj", import_method: "cj_api", product: { pid: detail.id } }));
         const result = await createGlobalProduct(data);
-        if (result.ok) published += 1;
+        if (result.ok) imported += 1;
         else {
           failed += 1;
-          setMessage(`فشل نشر ${detail.name}: ${result.message}`);
+          failureDetails.push(`${detail.name}: ${result.message}`);
         }
-      } catch {
+      } catch (error) {
         failed += 1;
+        failureDetails.push(`${productId}: ${error instanceof Error ? error.message : "تعذر جلب المنتج أو صوره أو حفظه."}`);
       }
       const progress = totalVariants > 0
         ? Math.round((processedVariants / totalVariants) * 100)
@@ -351,7 +350,7 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
       setBatchRemainingSeconds(remaining);
     }
     setBatchBusy(false);
-    setMessage(`اكتمل النشر: نجح ${published} من ${selectedSearchIds.length}${failed ? ` وفشل ${failed}` : ""}.`);
+    setMessage(`انتهت محاولة الاستيراد: حُفظ ${imported} من ${selectedSearchIds.length} للمراجعة${failed ? `، وفشل ${failed}: ${failureDetails.join(" | ")}` : ". لم يتم نشر المنتجات تلقائيًا."}`);
   }
 
   async function copyImages() {
@@ -408,9 +407,9 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
   }
 
   return <section className="relative z-10 grid w-full min-w-0 max-w-full gap-3 overflow-x-hidden rounded-2xl border border-[#f3d6b7] bg-[#fffaf5] p-3 sm:p-4">
-    <div><h2 className="font-black">استيراد ونشر منتجات CJ</h2><p className="mt-1 text-xs leading-6 text-[var(--muted)]">ابحث وحدد جميع المنتجات، أدخل التصنيف وسعر الدولار والربح لكل قطعة، ثم انشرها دفعة واحدة.</p></div>
+    <div><h2 className="font-black">استيراد منتجات CJ</h2><p className="mt-1 text-xs leading-6 text-[var(--muted)]">ابحث واختر المنتجات والمورد والتصنيف وسعر الصرف؛ تُحفظ للمراجعة ولا تُنشر تلقائيًا.</p></div>
     <div className="grid min-w-0 gap-2 md:grid-cols-[minmax(8rem,1fr)_minmax(12rem,2fr)_auto]">
-      <label className="grid min-w-0 gap-1 text-xs font-bold">مورد CJ<select value={supplierId} onChange={event => setSupplierId(event.target.value)} className="min-h-10 min-w-0 rounded-lg border border-[var(--line)] bg-white px-2">{suppliers.map(supplier => <option key={supplier.id} value={supplier.id}>{supplier.display_name}</option>)}</select></label>
+      <label className="grid min-w-0 gap-1 text-xs font-bold">مورد CJ<select value={supplierId} onChange={event => setSupplierId(event.target.value)} className="min-h-10 min-w-0 rounded-lg border border-[var(--line)] bg-white px-2"><option value="">اختر المورد</option>{suppliers.map(supplier => <option key={supplier.id} value={supplier.id}>{supplier.display_name}</option>)}</select></label>
       <label className="grid min-w-0 gap-1 text-xs font-bold">اسم المنتج أو SKU<input value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); if (keyword.trim().length >= 2) void search(); } }} maxLength={200} className="min-h-10 min-w-0 rounded-lg border border-[var(--line)] bg-white px-3" dir="auto"/></label>
       <button type="button" disabled={busy || !supplierId || keyword.trim().length < 2} onClick={() => void search()} className="min-h-10 w-full scroll-mb-28 scroll-mt-28 self-end rounded-lg bg-[var(--brand-orange)] px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-60 md:w-auto">{busy ? "جارٍ الاتصال…" : "بحث في CJ"}</button>
     </div>
@@ -427,8 +426,9 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
       <label className="grid gap-1 text-xs font-bold">التصنيف<select value={categoryId} onChange={event => setCategoryId(event.target.value)} className="min-h-10 rounded-lg border border-[var(--line)] px-2"><option value="">اختر التصنيف</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
       <label className="grid gap-1 text-xs font-bold">الدولار مقابل الجنيه<input value={fxRate} onChange={event => setFxRate(event.target.value)} type="number" min="0.00000001" step="0.00000001" required className="min-h-10 rounded-lg border border-[var(--line)] px-2" dir="ltr" placeholder="مثال: 50"/></label>
       <label className="grid gap-1 text-xs font-bold">مكسب القطعة بالدولار<input value={profitPerPieceUsd} onChange={event => setProfitPerPieceUsd(event.target.value)} type="number" min="0" step="0.0001" className="min-h-10 rounded-lg border border-[var(--line)] px-2" dir="ltr" placeholder="مثال: 0.25"/></label>
-      <button type="button" disabled={batchBusy || busy || !selectedSearchIds.length || !categoryId || Number(fxRate) <= 0} onClick={() => void publishSelectedCjProducts()} className="min-h-11 rounded-lg bg-[var(--brand-orange)] px-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-60 sm:col-span-2 lg:col-span-4">{batchBusy ? "جارٍ نشر المنتجات…" : `نقل ونشر ${selectedSearchIds.length} المنتجات المحددة`}</button>
-      {batchBusy || batchProgress > 0 ? <div className="grid gap-1 sm:col-span-2 lg:col-span-4" role="progressbar" aria-label="نشر المنتجات" aria-valuemin={0} aria-valuemax={100} aria-valuenow={batchProgress}><div className="flex items-center justify-between text-xs font-bold"><span>{batchBusy ? `جارٍ النشر: ${batchProgress}%` : `اكتمل النشر: ${batchProgress}%`}</span><span>{batchRemainingSeconds !== null ? batchRemainingSeconds > 0 ? `متبقي تقريبًا ${batchRemainingSeconds} ثانية` : "جارٍ الإنهاء" : "يُحسب الوقت المتبقي"}</span></div><div className="h-3 overflow-hidden rounded-full bg-orange-100"><div className="h-full rounded-full bg-[var(--brand-orange)] transition-[width] duration-300" style={{ width: `${batchProgress}%` }}/></div></div> : null}
+      <button type="button" disabled={batchBusy || busy || !supplierId || !selectedSearchIds.length || !categoryId || Number(fxRate) <= 0} onClick={() => void publishSelectedCjProducts()} className="min-h-11 rounded-lg bg-[var(--brand-orange)] px-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-60 sm:col-span-2 lg:col-span-4">{batchBusy ? "جارٍ الاستيراد…" : `استيراد ${selectedSearchIds.length} للمراجعة`}</button>
+      {!supplierId ? <p role="status" className="text-xs text-[var(--muted)] sm:col-span-2 lg:col-span-4">اختر مورد CJ صراحة قبل الاستيراد؛ لا يوجد مورد افتراضي.</p> : null}
+      {batchBusy || batchProgress > 0 ? <div className="grid gap-1 sm:col-span-2 lg:col-span-4" role="progressbar" aria-label="معالجة استيراد المنتجات" aria-valuemin={0} aria-valuemax={100} aria-valuenow={batchProgress}><div className="flex items-center justify-between text-xs font-bold"><span>{batchBusy ? `جارٍ الاستيراد: ${batchProgress}%` : `انتهت المعالجة: ${batchProgress}%`}</span><span>{batchRemainingSeconds !== null ? batchRemainingSeconds > 0 ? `متبقي تقريبًا ${batchRemainingSeconds} ثانية` : "جارٍ الإنهاء" : "يُحسب الوقت المتبقي"}</span></div><div className="h-3 overflow-hidden rounded-full bg-orange-100"><div className="h-full rounded-full bg-[var(--brand-orange)] transition-[width] duration-300" style={{ width: `${batchProgress}%` }}/></div></div> : null}
     </div> : null}
     {products.length ? <><div className="grid max-h-72 gap-2 overflow-y-auto">{products.map(product => <article key={product.id} className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-3 text-xs sm:grid-cols-[4.75rem_minmax(0,1fr)_auto] sm:items-center">
       <input type="checkbox" checked={selectedSearchIds.includes(product.id)} onChange={event => setSelectedSearchIds(current => event.target.checked ? [...new Set([...current, product.id])] : current.filter(id => id !== product.id))} className="h-4 w-4 accent-[var(--brand-orange)]" aria-label={`تحديد ${product.name}`}/>
@@ -437,7 +437,7 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
         <span className={product.image ? "hidden" : "grid h-full w-full place-items-center text-[10px] font-bold text-[var(--muted)]"}>لا توجد صورة</span>
       </div>
       <div className="min-w-0"><p className="break-words font-bold leading-5">{product.name}</p><p className="mt-1 break-words text-[var(--muted)]" dir="ltr">{product.id} · {product.sku || "بدون SKU"} · {product.price ? `${product.price} USD` : "السعر غير متاح"}</p><p className="mt-1 text-[var(--muted)]">{product.category || "دون تصنيف مصدر"}{product.deliveryDays ? ` · دورة تجهيز المصدر: ${product.deliveryDays} يوم` : ""}</p></div>
-      <span className="inline-flex min-h-9 items-center justify-center rounded-lg border border-[var(--line)] px-3 font-bold text-[var(--muted)] sm:w-auto">{selectedSearchIds.includes(product.id) ? "محدد للنشر" : "غير محدد"}</span>
+      <span className="inline-flex min-h-9 items-center justify-center rounded-lg border border-[var(--line)] px-3 font-bold text-[var(--muted)] sm:w-auto">{selectedSearchIds.includes(product.id) ? "محدد للاستيراد" : "غير محدد"}</span>
     </article>)}</div><div className="flex flex-wrap items-center justify-between gap-2 text-xs"><span>الصفحة {page} · {total} نتيجة من CJ</span><div className="flex gap-2"><button type="button" disabled={busy || page <= 1} onClick={() => void search(page - 1)} className="min-h-9 rounded-lg border border-[var(--line)] px-3 font-bold disabled:opacity-50">السابق</button><button type="button" disabled={busy || products.length < 20 || page >= 1000 || page * 20 >= total} onClick={() => void search(page + 1)} className="min-h-9 rounded-lg border border-[var(--line)] px-3 font-bold disabled:opacity-50">التالي</button></div></div></> : null}
     {detail ? <div className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-3">
       <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-bold">{detail.name}</p><p className="mt-1 text-[11px] text-[var(--muted)]" dir="ltr">{detail.id} · {detail.sku} · السعر المصدر {detail.price ?? "غير متاح"} USD</p><p className="mt-1 text-[11px] text-[var(--muted)]">{detail.category || "دون تصنيف مصدر"} · {detail.variants.length} خيارًا</p></div><button type="button" disabled={busy || !detail.images.length} onClick={() => void copyImages()} className="min-h-9 rounded-lg border border-[var(--line)] px-3 text-xs font-bold">{images.length ? `نُسخت ${images.length} صورة` : "نسخ صور CJ إلى التخزين"}</button></div>
@@ -486,6 +486,18 @@ export function GlobalSupplierStatusForm({ supplierId, status }: { supplierId: s
   </form>;
 }
 
+export function GlobalCategoryStoreStatusForm({ storeId, status }: { storeId: string; status: string }) {
+  const [state, action, pending] = useFormAction(setGlobalCategoryStoreStatus);
+  return <form action={action} className="flex flex-wrap items-center gap-2">
+    <input type="hidden" name="store_id" value={storeId}/>
+    <select name="status" defaultValue={status} aria-label="حالة متجر المنتجات العالمية" className="min-h-9 rounded-lg border border-[var(--line)] px-2 text-xs">
+      <option value="active">نشط</option><option value="paused">موقوف مؤقتًا</option><option value="archived">مؤرشف</option>
+    </select>
+    <button disabled={pending} className="min-h-9 rounded-lg border border-[var(--line)] px-3 text-xs font-bold disabled:opacity-50">حفظ الحالة</button>
+    <ActionState state={state}/>
+  </form>;
+}
+
 export function GlobalPriceRuleForm({ providers }: { providers: { id: string; display_name: string }[] }) {
   const [state, action, pending] = useFormAction(saveGlobalPriceRule);
   return <form action={action} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -500,6 +512,15 @@ export function GlobalPriceRuleForm({ providers }: { providers: { id: string; di
   </form>;
 }
 
+export function GlobalShippingChargeForm({ initialRate }: { initialRate: number }) {
+  const [state, action, pending] = useFormAction(saveGlobalShippingChargeRate);
+  return <form action={action} className="grid gap-3 sm:grid-cols-[minmax(10rem,16rem)_auto] sm:items-end">
+    <label className="grid gap-1 text-sm font-bold">النسبة التي يدفعها العميل من شحن المورد<input name="rate_percent" type="number" min="0" max="100" step="0.01" required defaultValue={initialRate} className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr"/></label>
+    <button disabled={pending} className="min-h-11 rounded-xl bg-[var(--brand-orange)] px-4 text-sm font-bold text-white disabled:opacity-60">{pending ? "جارٍ حفظ النسبة…" : "حفظ نسبة الشحن"}</button>
+    <ActionState state={state}/>
+  </form>;
+}
+
 export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: string; provider_id: string; display_name: string; status: string }[]; categories: { id: string; name: string }[] }) {
   const [state, action, pending] = useFormAction(createGlobalProduct);
   const formRef = useRef<HTMLFormElement>(null);
@@ -507,6 +528,7 @@ export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: 
   const [clientError, setClientError] = useState("");
   const uploadPaths = useRef<string[]>([]);
   const cjSuppliers = suppliers.filter(supplier => supplier.provider_id === "cj" && supplier.status !== "blocked");
+  const aliexpressSuppliers = suppliers.filter(supplier => supplier.provider_id === "aliexpress");
 
   function applyCjImport(value: CjImportApply) {
     const form = formRef.current;
@@ -555,7 +577,7 @@ export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: 
     setValue("stock_quantity", variants.length && variants.every(variant => variant.stockQuantity >= 0) ? String(variants.reduce((sum, variant) => sum + variant.stockQuantity, 0)) : "0");
     setValue("images", value.imageUrls.join("\n"));
     setValue("variants_json", JSON.stringify(variants, null, 2));
-    setValue("original_payload_json", JSON.stringify({ provider: "cj", import_method: "cj_api", product: { pid: product.id, name: product.name, sku: product.sku, description: product.description, price: product.price, weightGrams: product.weightGrams, category: product.category, images: product.images, properties: product.properties }, variants: product.variants }, null, 2));
+    setValue("original_payload_json", JSON.stringify({ provider: "cj", import_method: "cj_api", product: { pid: product.id } }));
     setClientError("");
   }
   useEffect(() => {
@@ -607,18 +629,74 @@ export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: 
 
   return <form ref={formRef} onSubmit={submit} className="flex w-full min-w-0 max-w-full flex-col gap-4 overflow-x-hidden">
     {cjSuppliers.length ? <CjProductImportPanel suppliers={cjSuppliers} categories={categories} onApply={applyCjImport}/> : null}
+    <AliExpressProductImport suppliers={aliexpressSuppliers} categories={categories}/>
     {clientError ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm text-orange-900">{clientError}</p> : null}
-    {/* CJ batch import fills source, category, name, images, cost, variants and publish state automatically. */}
+    {/* Import flows save supplier data for review; publication remains a separate admin action. */}
     <ActionState state={state}/>
   </form>;
 }
 
 export function GlobalProductStatusForm({ productId, currentStatus }: { productId: string; currentStatus: string }) {
   const [state, action, pending] = useFormAction(setGlobalProductStatus);
-  const buttons: { status: string; label: string }[] = currentStatus === "published"
-    ? [{ status: "paused", label: "إيقاف المنتج" }, { status: "archived", label: "أرشفة" }]
-    : [{ status: "published", label: "اعتماد ونشر" }, { status: "review", label: "إعادته للمراجعة" }];
+  const transitions: Record<string, { status: string; label: string }[]> = {
+    review: [{ status: "approved", label: "اعتماد المنتج" }, { status: "rejected", label: "رفض المنتج" }],
+    approved: [{ status: "published", label: "نشر في المتجر" }, { status: "rejected", label: "رفض المنتج" }],
+    published: [{ status: "paused", label: "إلغاء النشر والإيقاف" }, { status: "archived", label: "أرشفة" }],
+    paused: [{ status: "published", label: "إعادة النشر" }, { status: "archived", label: "أرشفة" }],
+    rejected: [{ status: "review", label: "إعادة للمراجعة" }],
+    archived: [{ status: "review", label: "إعادة للمراجعة" }],
+  };
+  const buttons = transitions[currentStatus] ?? [];
   return <div className="grid gap-2">{buttons.map(button=><form key={button.status} action={action}><input type="hidden" name="product_id" value={productId}/><input type="hidden" name="status" value={button.status}/><button disabled={pending} className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-xs font-bold disabled:opacity-50">{button.label}</button></form>)}<ActionState state={state}/></div>;
+}
+
+function localizedField(value: unknown, language: "ar" | "en") {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+  const fieldValue = (value as Record<string, unknown>)[language];
+  return typeof fieldValue === "string" ? fieldValue : "";
+}
+
+export function GlobalProductEditForm({
+  product,
+  categories,
+}: {
+  product: {
+    id: string;
+    name: unknown;
+    description: unknown;
+    category_id: string | null;
+    images: unknown;
+    price: number;
+    discount_price: number | null;
+    global_eta_days_min: number | null;
+    global_eta_days_max: number | null;
+    global_return_policy: unknown;
+  };
+  categories: { id: string; name: string }[];
+}) {
+  const [state, action, pending] = useFormAction(updateGlobalProductPresentation);
+  const images = Array.isArray(product.images) ? product.images.filter((image): image is string => typeof image === "string") : [];
+  return <form action={action} className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-4">
+    <input type="hidden" name="product_id" value={product.id}/>
+    <h2 className="font-black">تعديل بيانات العرض</h2>
+    <p className="text-xs text-[var(--muted)]">سعر المورد محفوظ كما هو. سعر البيع أدناه هو ما يعرضه المتجر، وتُحفظ نسخة تاريخية عند التعديل.</p>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label className="grid gap-1 text-xs font-bold">الاسم بالعربية<input name="name_ar" defaultValue={localizedField(product.name, "ar")} required maxLength={160} className="min-h-10 rounded-lg border border-[var(--line)] px-3"/></label>
+      <label className="grid gap-1 text-xs font-bold">الاسم بالإنجليزية<input name="name_en" defaultValue={localizedField(product.name, "en")} required maxLength={160} className="min-h-10 rounded-lg border border-[var(--line)] px-3" dir="auto"/></label>
+      <label className="grid gap-1 text-xs font-bold sm:col-span-2">الوصف بالعربية<textarea name="description_ar" defaultValue={localizedField(product.description, "ar")} maxLength={4000} rows={4} className="rounded-lg border border-[var(--line)] p-3"/></label>
+      <label className="grid gap-1 text-xs font-bold sm:col-span-2">الوصف بالإنجليزية<textarea name="description_en" defaultValue={localizedField(product.description, "en")} maxLength={4000} rows={4} className="rounded-lg border border-[var(--line)] p-3" dir="auto"/></label>
+      <label className="grid gap-1 text-xs font-bold">التصنيف<select name="category_id" defaultValue={product.category_id ?? ""} required className="min-h-10 rounded-lg border border-[var(--line)] px-2"><option value="">اختر التصنيف</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
+      <label className="grid gap-1 text-xs font-bold">سعر البيع (EGP)<input name="sale_price" type="number" min="0.01" step="0.01" defaultValue={product.price} required className="min-h-10 rounded-lg border border-[var(--line)] px-3" dir="ltr"/></label>
+      <label className="grid gap-1 text-xs font-bold">سعر الخصم (اختياري)<input name="discount_price" type="number" min="0.01" step="0.01" defaultValue={product.discount_price && product.discount_price > 0 ? product.discount_price : ""} className="min-h-10 rounded-lg border border-[var(--line)] px-3" dir="ltr"/></label>
+      <label className="grid gap-1 text-xs font-bold sm:col-span-2">صور العرض، رابط في كل سطر<textarea name="images" defaultValue={images.join("\n")} required rows={4} className="rounded-lg border border-[var(--line)] p-3 text-left text-xs" dir="ltr"/></label>
+      <label className="grid gap-1 text-xs font-bold">أقل مدة توصيل (يوم)<input name="eta_days_min" type="number" min="0" defaultValue={product.global_eta_days_min ?? 7} required className="min-h-10 rounded-lg border border-[var(--line)] px-3" dir="ltr"/></label>
+      <label className="grid gap-1 text-xs font-bold">أقصى مدة توصيل (يوم)<input name="eta_days_max" type="number" min="0" defaultValue={product.global_eta_days_max ?? 30} required className="min-h-10 rounded-lg border border-[var(--line)] px-3" dir="ltr"/></label>
+      <label className="grid gap-1 text-xs font-bold sm:col-span-2">سياسة الإرجاع بالعربية<textarea name="return_policy_ar" defaultValue={localizedField(product.global_return_policy, "ar")} maxLength={1000} rows={2} className="rounded-lg border border-[var(--line)] p-3"/></label>
+      <label className="grid gap-1 text-xs font-bold sm:col-span-2">سياسة الإرجاع بالإنجليزية<textarea name="return_policy_en" defaultValue={localizedField(product.global_return_policy, "en")} maxLength={1000} rows={2} className="rounded-lg border border-[var(--line)] p-3" dir="auto"/></label>
+    </div>
+    <button disabled={pending} className="min-h-10 rounded-lg bg-[var(--brand-orange)] px-4 text-xs font-bold text-white disabled:opacity-50">{pending ? "جارٍ حفظ التعديلات…" : "حفظ بيانات العرض"}</button>
+    <ActionState state={state}/>
+  </form>;
 }
 
 export function GlobalPurchaseReviewForm({ fulfillmentId }: { fulfillmentId: string }) {

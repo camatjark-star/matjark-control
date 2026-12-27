@@ -1,5 +1,5 @@
 begin;
-select plan(62);
+select plan(94);
 
 select ok(to_regclass('public.global_dropship_providers') is not null,'provider registry exists');
 select ok(to_regclass('public.global_provider_credentials') is not null,'encrypted provider credential store exists');
@@ -85,6 +85,98 @@ select ok(position('is_global_product_public' in lower(pg_get_expr((select polqu
 select ok(position('catalog_scope' in lower(pg_get_expr((select polqual from pg_policy where polname='product_variants_published_select' and polrelid='public.product_variants'::regclass), 'public.product_variants'::regclass)))>0
   and position('local' in lower(pg_get_expr((select polqual from pg_policy where polname='product_variants_published_select' and polrelid='public.product_variants'::regclass), 'public.product_variants'::regclass)))>0,
   'raw product option rows are not exposed for global catalog products');
+
+select ok(to_regprocedure('public.create_global_catalog_product_with_metadata(jsonb,jsonb,jsonb,jsonb,text)') is not null,
+  'global imports use the atomic product and normalized metadata RPC');
+select ok(has_function_privilege('authenticated','public.create_global_catalog_product_with_metadata(jsonb,jsonb,jsonb,jsonb,text)','execute')
+  and not has_function_privilege('anon','public.create_global_catalog_product_with_metadata(jsonb,jsonb,jsonb,jsonb,text)','execute'),
+  'atomic global import is authenticated and not anonymous');
+select ok(not has_function_privilege('authenticated','public.persist_global_product_import_metadata(uuid,jsonb,jsonb,jsonb,text)','execute'),
+  'normalized supplier metadata is writable only through the guarded import wrapper');
+select ok(position('approved_at is null' in lower(pg_get_functiondef('public.set_global_product_status(uuid,text)'::regprocedure)))>0,
+  'global publication requires prior approval');
+select ok(position('approved' in lower(pg_get_constraintdef((select oid from pg_constraint where conrelid='public.global_product_sources'::regclass and conname='global_product_sources_source_status_check'))))>0
+  and position('rejected' in lower(pg_get_constraintdef((select oid from pg_constraint where conrelid='public.global_product_sources'::regclass and conname='global_product_sources_source_status_check'))))>0,
+  'global sources support independent approval and rejection states');
+select ok(position('global_product_images' in lower(pg_get_functiondef('public.persist_global_product_import_metadata(uuid,jsonb,jsonb,jsonb,text)'::regprocedure)))>0
+  and position('global_product_variants' in lower(pg_get_functiondef('public.persist_global_product_import_metadata(uuid,jsonb,jsonb,jsonb,text)'::regprocedure)))>0
+  and position('global_product_prices' in lower(pg_get_functiondef('public.persist_global_product_import_metadata(uuid,jsonb,jsonb,jsonb,text)'::regprocedure)))>0
+  and position('global_product_sync_logs' in lower(pg_get_functiondef('public.persist_global_product_import_metadata(uuid,jsonb,jsonb,jsonb,text)'::regprocedure)))>0,
+  'global import metadata records images, source variants, price history, and sync outcome');
+select ok(position('active supplier and available stock' in lower(pg_get_functiondef('public.set_global_product_status(uuid,text)'::regprocedure)))>0,
+  'publication retains active supplier and available stock requirements');
+select ok(has_function_privilege('authenticated','public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)','execute')
+  and not has_function_privilege('anon','public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)','execute'),
+  'global product presentation edits require an authenticated catalog manager');
+select ok(position('global_product_prices' in lower(pg_get_functiondef('public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)'::regprocedure)))>0
+  and position('supplier_cost' in lower(pg_get_functiondef('public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)'::regprocedure)))>0,
+  'presentation edits append price history while retaining supplier cost snapshots');
+select ok(position('new.catalog_scope=''global''' in lower(pg_get_functiondef('public.enforce_product_vendor_category()'::regprocedure)))>0
+  and position('a global product must use an active platform category' in lower(pg_get_functiondef('public.enforce_product_vendor_category()'::regprocedure)))>0
+  and position('the platform category must belong to the selected store' in lower(pg_get_functiondef('public.enforce_product_vendor_category()'::regprocedure)))>0,
+  'global products use active platform categories while local products retain store-scoped categories');
+select ok(to_regclass('public.global_category_stores') is not null,'virtual global stores exist as a separate non-vendor entity');
+select ok(exists(select 1 from pg_constraint where conrelid='public.global_category_stores'::regclass and conname='global_category_stores_category_id_key' and contype='u'),
+  'one virtual global store is enforced per root category');
+select has_column('public','products','global_store_id','global products persist their assigned category store');
+select ok(position('global_root_category_id' in lower(pg_get_functiondef('public.ensure_global_category_store(uuid)'::regprocedure)))>0,
+  'child categories resolve to their root category store');
+select ok(exists(select 1 from pg_trigger where tgrelid='public.products'::regclass and tgname='products_global_category_store' and not tgisinternal),
+  'global product import and category changes automatically assign the category store');
+select ok((select relrowsecurity from pg_class where oid='public.global_category_stores'::regclass)
+  and has_table_privilege('anon','public.global_category_stores','select')
+  and not has_table_privilege('authenticated','public.global_category_stores','insert'),
+  'global storefront metadata is public-readable under RLS and not directly writable');
+select ok(position('global_category_stores' in lower(pg_get_functiondef('public.is_global_product_public(uuid)'::regprocedure)))>0
+  and position('store.status' in lower(pg_get_functiondef('public.is_global_product_public(uuid)'::regprocedure)))>0,
+  'public global products require an active assigned category store');
+select ok(has_function_privilege('authenticated','public.set_global_category_store_status(uuid,text)','execute')
+  and not has_function_privilege('anon','public.set_global_category_store_status(uuid,text)','execute'),
+  'only authenticated catalog managers can change global category store status');
+select ok(has_function_privilege('authenticated','public.get_global_category_store_summaries()','execute')
+  and not has_function_privilege('anon','public.get_global_category_store_summaries()','execute'),
+  'global store management summaries are restricted to authenticated admins');
+select ok(position('global_root_category_id' in lower(pg_get_functiondef('public.global_root_category_id(uuid)'::regprocedure)))>0
+  and position('not parent.id=any' in lower(pg_get_functiondef('public.global_root_category_id(uuid)'::regprocedure)))>0,
+  'root category resolution walks active ancestors without looping');
+select ok(position('on conflict(category_id)' in lower(pg_get_functiondef('public.ensure_global_category_store(uuid)'::regprocedure)))>0
+  and position('global_category_stores' in lower(pg_get_functiondef('public.ensure_global_category_store(uuid)'::regprocedure)))>0,
+  'store creation is idempotent and concurrency-safe per root category');
+select ok(position('ensure_global_category_store(new.category_id)' in lower(pg_get_functiondef('public.assign_global_product_category_store()'::regprocedure)))>0
+  and position('new.global_store_id' in lower(pg_get_functiondef('public.assign_global_product_category_store()'::regprocedure)))>0,
+  'global product insert and category reassignment automatically update store ownership');
+select ok(position('global_root_category_id(p.category_id)=store.category_id' in lower(pg_get_functiondef('public.set_global_product_status(uuid,text)'::regprocedure)))>0,
+  'publishing requires the product category to resolve to its assigned root store');
+select ok(exists(select 1 from pg_policy where polrelid='public.global_category_stores'::regclass and polname='global_category_stores_public_select')
+  and position('store.status' in lower(pg_get_functiondef('public.is_global_product_public(uuid)'::regprocedure)))>0,
+  'public visibility requires an active category store and active category');
+select ok(to_regprocedure('public.get_global_category_store_summaries()') is not null
+  and position('published_count' in lower(pg_get_functiondef('public.get_global_category_store_summaries()'::regprocedure)))>0
+  and position('review_count' in lower(pg_get_functiondef('public.get_global_category_store_summaries()'::regprocedure)))>0,
+  'admin store summary reports products, publication, review, and availability counts');
+select ok(has_function_privilege('authenticated','public.set_global_category_store_status(uuid,text)','execute')
+  and position('catalog.manage' in lower(pg_get_functiondef('public.set_global_category_store_status(uuid,text)'::regprocedure)))>0,
+  'global store status changes are permission-checked and audited');
+select ok(to_regprocedure('public.global_root_category_id(uuid)') is not null
+  and to_regprocedure('public.ensure_global_category_store(uuid)') is not null
+  and to_regprocedure('public.assign_global_product_category_store()') is not null,
+  'category-based global store assignment objects are installed');
+select ok(exists(select 1 from pg_constraint
+    where conrelid='public.products'::regclass
+      and conname='products_global_store_scope_check'),
+  'migration 0118 enforces global/local global_store_id scope invariants');
+select ok(exists(select 1 from pg_indexes
+    where schemaname='public'
+      and indexname='global_category_stores_category_status_idx'),
+  'migration 0118 indexes category-store status lookups');
+select ok(exists(select 1 from pg_indexes
+    where schemaname='public'
+      and indexname='global_product_source_provider_external_unique'),
+  'migration 0118 adds an explicit provider/external-product duplicate guard');
+select ok(position('customer' in pg_get_functiondef('public.handle_new_user()'::regprocedure))>0
+  and position('ca.markode' in pg_get_functiondef('public.handle_new_user()'::regprocedure))=0
+  and position('ca.matjark' in pg_get_functiondef('public.handle_new_user()'::regprocedure))=0,
+  'new authenticated profiles default to customer and OAuth cannot grant privileged roles');
 
 select * from finish();
 rollback;

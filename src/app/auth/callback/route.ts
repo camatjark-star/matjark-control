@@ -1,16 +1,17 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { safeAuthDestination } from "@/lib/auth-redirect";
+import { appOrigins, getPostAuthDestination } from "@/lib/app-origins";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function GET(request: NextRequest) {
-  const { searchParams, origin } = new URL(request.url);
+  const { searchParams } = new URL(request.url);
   const code = searchParams.get("code");
   const next = searchParams.get("next");
-  const destination = safeAuthDestination(next, "/account");
+  const requestedDestination = safeAuthDestination(next, "/account");
 
   if (!code || searchParams.has("error")) {
-    return NextResponse.redirect(new URL("/login?auth=google_failed", origin));
+  return NextResponse.redirect(new URL("/login?auth=google_failed", appOrigins.control));
   }
 
   try {
@@ -21,7 +22,11 @@ export async function GET(request: NextRequest) {
     } else {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        const { data: profile } = await supabase.from("profiles").select("id").eq("id", user.id).maybeSingle();
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("role,is_active")
+          .eq("id", user.id)
+          .maybeSingle();
         if (!profile) {
           const admin = createAdminClient();
           if (admin) {
@@ -29,23 +34,28 @@ export async function GET(request: NextRequest) {
             const fullName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
               ? user.user_metadata.full_name.trim()
               : email;
-            const role = ["ca.markode@gmail.com", "ca.matjark@gmail.com"].includes(email) ? "super_admin" : "customer";
             await admin.from("profiles").upsert({
               id: user.id,
               email,
               full_name: fullName,
-              role,
+              role: "customer",
               is_active: true,
             }, { onConflict: "id" });
           }
+          const destination = getPostAuthDestination("customer", requestedDestination);
+          return NextResponse.redirect(destination.startsWith("http") ? new URL(destination) : new URL(destination, appOrigins.control));
         }
+        if (!profile.is_active) {
+          return NextResponse.redirect(new URL("/login?denied=inactive", appOrigins.control));
+        }
+        const destination = getPostAuthDestination(String(profile.role), requestedDestination);
+        return NextResponse.redirect(destination.startsWith("http") ? new URL(destination) : new URL(destination, appOrigins.control));
       }
-      return NextResponse.redirect(new URL(destination, origin));
     }
   } catch (error) {
     console.error("Could not complete the OAuth callback.", error);
   }
 
-  return NextResponse.redirect(new URL("/login?auth=google_failed", origin));
+  return NextResponse.redirect(new URL("/login?auth=google_failed", appOrigins.control));
 }
 

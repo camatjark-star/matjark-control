@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { createSupabaseFetchTracker } from "@/lib/performance-diagnostics";
+import { getPostAuthDestination } from "@/lib/app-origins";
 
 export async function proxy(request: NextRequest) {
   const startedAt = performance.now();
@@ -22,7 +23,7 @@ export async function proxy(request: NextRequest) {
   const cookieMetrics = { reads: 0, readMs: 0, writes: 0, writtenCookies: 0, writeMs: 0 };
   const supabase = createServerClient(url, key, {
     cookieOptions: process.env.NODE_ENV === "production"
-      ? { domain: ".matjark.store", sameSite: "lax", secure: true }
+      ? { sameSite: "lax", secure: true }
       : { name: "matjark-control-auth" },
     ...(fetchTracker ? { global: { fetch: fetchTracker.fetch } } : {}),
     cookies: {
@@ -127,6 +128,28 @@ export async function proxy(request: NextRequest) {
     const login = new URL("/login", request.url);
     login.searchParams.set("next", request.nextUrl.pathname);
     return finish(NextResponse.redirect(login), "login");
+  }
+  if (request.nextUrl.pathname === "/admin" || request.nextUrl.pathname.startsWith("/admin/")) {
+    const { data: profile, error: profileError } = await supabase
+      .from("profiles")
+      .select("role,is_active")
+      .eq("id", userId)
+      .maybeSingle();
+    if (profileError || !profile?.is_active || !["admin", "super_admin"].includes(String(profile.role))) {
+      const destination = getPostAuthDestination(profile?.role ? String(profile.role) : null, null);
+      return finish(NextResponse.redirect(destination.startsWith("http") ? new URL(destination) : new URL(destination, request.url)), "continue");
+    }
+  }
+  if (request.nextUrl.pathname === "/merchant" || request.nextUrl.pathname.startsWith("/merchant/")) {
+    const { data: profile, error: profileError } = await supabase
+      .from("profiles")
+      .select("role,is_active")
+      .eq("id", userId)
+      .maybeSingle();
+    if (profileError || !profile?.is_active || profile.role !== "vendor") {
+      const destination = getPostAuthDestination(profile?.role ? String(profile.role) : null, null);
+      return finish(NextResponse.redirect(destination.startsWith("http") ? new URL(destination) : new URL(destination, request.url)), "continue");
+    }
   }
   return finish(response, "continue");
 }

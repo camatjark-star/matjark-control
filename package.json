@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test:dropshipping": "tsx --test tests/dropshipping-pricing.test.ts tests/dropshipping-cj-auth.test.ts tests/dropshipping-cj-client.test.ts tests/dropshipping-cj-normalize.test.ts tests/dropshipping-cj-shipping-proof.test.ts",
     "test:aliexpress": "tsx --test tests/aliexpress-integration.test.ts",
+    "test:auth-routing": "tsx --test tests/app-auth-routing.test.ts",
     "test:database": "supabase test db"
   },
   "dependencies": {

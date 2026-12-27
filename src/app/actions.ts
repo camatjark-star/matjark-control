@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { isValidCoordinates } from "@/lib/maps/contracts";
 import { requireAdminPermission, requireDriver, requireMerchant, requireSuperAdmin, requireUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { appOrigins } from "@/lib/app-origins";
+import { appOrigins, getControlCallbackUrl } from "@/lib/app-origins";
 import { isInventoryMode } from "@/lib/inventory";
 import { normalizeBannerTarget } from "@/lib/banner-target";
 import { EDITABLE_ORDER_STATUSES } from "@/lib/order-workflow";
@@ -911,11 +911,9 @@ export async function inviteMarketplaceUser(form: FormData) {
   if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !["vendor", "admin"].includes(role)) redirect("/admin/employees?error=invalid");
   const admin = createAdminClient();
   if (!admin) redirect("/admin/employees?error=setup");
-  const baseUrl = appOrigins.control;
-  const destination = role === "vendor" ? "/merchant" : "/admin";
   const { data, error } = await admin.auth.admin.inviteUserByEmail(email, {
     data: { full_name: name },
-    redirectTo: `${baseUrl}/auth/callback?next=${encodeURIComponent(destination)}`,
+    redirectTo: getControlCallbackUrl(),
   });
   if (error || !data.user) redirect(`/admin/employees?error=${error?.code === "email_exists" ? "exists" : "invite"}`);
   const { error: profileError } = await admin.from("profiles").update({ full_name: name, role, is_active: true, ...(role === "admin" ? { staff_permissions_enforced: true } : {}) }).eq("id", data.user.id);
@@ -1475,11 +1473,9 @@ export async function inviteCustomerAccount(form: FormData) {
   const email = String(form.get("email") || "").trim().toLowerCase().slice(0, 254);
   if (!fullName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) redirect("/admin/customers?error=invalid");
   const admin = createAdminClient();
-  const appUrl = appOrigins.customer;
   if (!admin) redirect("/admin/customers?error=setup");
-  const callback = (() => { try { const value = new URL("/auth/callback", appUrl); return ["http:", "https:"].includes(value.protocol) ? value : null; } catch { return null; } })();
+  const callback = (() => { try { const value = new URL(getControlCallbackUrl()); return ["http:", "https:"].includes(value.protocol) ? value : null; } catch { return null; } })();
   if (!callback) redirect("/admin/customers?error=setup");
-  callback.searchParams.set("next", "/account");
   const { data, error } = await admin.auth.admin.inviteUserByEmail(email, { data: { full_name: fullName, role: "customer" }, redirectTo: callback.toString() });
   if (error || !data.user) redirect(`/admin/customers?error=${error?.code === "email_exists" ? "exists" : "invite"}`);
   const { error: profileError } = await admin.from("profiles").update({ full_name: fullName, role: "customer", is_active: true }).eq("id", data.user.id);
@@ -1793,12 +1789,10 @@ export async function createAdminStoreOwner(form: FormData): Promise<{
   const admin = createAdminClient();
   if (!admin) return { ok: false, error: "setup" };
 
-  const appUrl = appOrigins.control;
   let redirectTo: string;
   try {
-    const callback = new URL("/auth/callback", appUrl);
+    const callback = new URL(getControlCallbackUrl());
     if (!["http:", "https:"].includes(callback.protocol)) return { ok: false, error: "setup" };
-    callback.searchParams.set("next", "/merchant");
     redirectTo = callback.toString();
   } catch {
     return { ok: false, error: "setup" };

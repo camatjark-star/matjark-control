@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Boxes, LayoutDashboard, PackagePlus, Truck } from "lucide-react";
+import { Boxes, LayoutDashboard, PackagePlus, Store, Truck } from "lucide-react";
 
 export default function GlobalDropshippingLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -11,6 +11,9 @@ export default function GlobalDropshippingLayout({ children }: { children: React
           </Link>
           <Link href="/admin/dropshipping/products" className="inline-flex min-h-10 items-center gap-2 rounded-xl px-3 text-xs font-bold text-[var(--muted)] transition hover:bg-white hover:text-[var(--ink)]">
             <Boxes size={15} /> المنتجات
+          </Link>
+          <Link href="/admin/dropshipping/stores" className="inline-flex min-h-10 items-center gap-2 rounded-xl px-3 text-xs font-bold text-[var(--muted)] transition hover:bg-white hover:text-[var(--ink)]">
+            <Store size={15} /> متاجر المنتجات العالمية
           </Link>
           <Link href="/admin/dropshipping/products/new" className="inline-flex min-h-10 items-center gap-2 rounded-xl px-3 text-xs font-bold text-[var(--muted)] transition hover:bg-white hover:text-[var(--ink)]">
             <PackagePlus size={15} /> استيراد

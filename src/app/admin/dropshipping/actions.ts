@@ -11,6 +11,8 @@ import { getCjProduct } from "@/lib/integrations/suppliers/cj/products";
 import { persistCjCredentials, readCjCredentials } from "@/lib/integrations/suppliers/cj/vault";
 import { decryptProviderSecret } from "@/lib/dropshipping/secret-vault";
 import { searchAliExpressProducts } from "@/lib/integrations/aliexpress/products";
+import type { AliExpressProduct } from "@/lib/integrations/aliexpress/normalize";
+import { loadAliExpressProductDetail } from "@/app/admin/dropshipping/aliexpress-actions";
 import { validateProviderCredentials } from "@/lib/dropshipping/provider-credentials";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -20,8 +22,8 @@ function text(form: FormData, key: string, max = 500) {
 
 function decimal(value: string, field: string, fallback?: string) {
   const raw = value || fallback || "";
-  if (!/^\d+(?:\.\d{1,8})?$/.test(raw)) throw new Error(`INVALID_${field}`);
-  return raw;
+  if (!/^(?:\d+(?:\.\d{1,8})?|\.\d{1,8})$/.test(raw)) throw new Error(`INVALID_${field}`);
+  return raw.startsWith(".") ? `0${raw}` : raw;
 }
 
 export async function saveGlobalPriceRule(form: FormData) {
@@ -51,6 +53,23 @@ export async function saveGlobalPriceRule(form: FormData) {
     revalidatePath("/admin/dropshipping/products/new");
     return { ok: true, message: "حُفظت قاعدة التسعير، وستُثبت نسختها في المنتجات الجديدة." };
   } catch { return { ok: false, message: "قيمة قاعدة التسعير غير صالحة." }; }
+}
+
+export async function saveGlobalShippingChargeRate(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping");
+  const rawRate = text(form, "rate_percent", 12);
+  if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(rawRate) || Number(rawRate) > 100) {
+    return { ok: false, message: "أدخل نسبة من 0 إلى 100 بحد أقصى منزلتين عشريتين." };
+  }
+  const { error } = await db.rpc("set_global_shipping_charge_rate", {
+    p_rate_percent: Number(rawRate),
+  });
+  if (error) {
+    console.error("matjark_global_shipping_rate_update", JSON.stringify({ dbCode: error.code }));
+    return { ok: false, message: "تعذر حفظ نسبة الشحن الدولي. تحقق من صلاحية إدارة الكتالوج وتطبيق Migration 0121." };
+  }
+  revalidatePath("/admin/dropshipping");
+  return { ok: true, message: "تم حفظ النسبة؛ ستُطبق على الطلبات الدولية الجديدة فقط." };
 }
 
 export async function saveGlobalProviderCredentials(form: FormData) {
@@ -302,15 +321,29 @@ export async function createGlobalProduct(form: FormData) {
     const images = text(form, "images", 24000).split(/\r?\n|,/).map(value => value.trim()).filter(Boolean);
     if (images.length > 12 || images.some(url => !/^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\/product-media\//i.test(url))) throw new Error("INVALID_IMAGES");
     let originalPayload: unknown = {};
+    const rawOriginalValue = form.get("original_payload_json");
+    if (typeof rawOriginalValue === "string" && rawOriginalValue.length > 12000) throw new Error("INVALID_SOURCE_JSON_TOO_LARGE");
     const rawOriginal = text(form, "original_payload_json", 12000);
     if (rawOriginal) { originalPayload = JSON.parse(rawOriginal); if (!originalPayload || typeof originalPayload !== "object" || Array.isArray(originalPayload)) throw new Error("INVALID_SOURCE_JSON"); }
     const sourcePayload = originalPayload as Record<string, unknown>;
     const sourceProduct = sourcePayload.product && typeof sourcePayload.product === "object" && !Array.isArray(sourcePayload.product)
       ? sourcePayload.product as Record<string, unknown> : null;
     const isCjApiImport = providerId === "cj" && sourcePayload.provider === "cj" && sourcePayload.import_method === "cj_api";
+    const isAliExpressApiImport = providerId === "aliexpress" && sourcePayload.provider === "aliexpress" && sourcePayload.import_method === "aliexpress_api";
     if (providerId === "cj" && !isCjApiImport) throw new Error("CJ_API_IMPORT_REQUIRED");
+    if (providerId === "aliexpress" && !isAliExpressApiImport) throw new Error("ALIEXPRESS_API_IMPORT_REQUIRED");
     if (isCjApiImport && currency !== "USD") throw new Error("INVALID_CJ_CURRENCY");
     if (isCjApiImport && String(sourceProduct?.pid ?? "") !== externalProductId) throw new Error("INVALID_CJ_SOURCE_PRODUCT");
+    let verifiedAliExpressProduct: AliExpressProduct | null = null;
+    if (isAliExpressApiImport) {
+      const verified = await loadAliExpressProductDetail(externalProductId);
+      if (!verified.ok || !verified.product || verified.product.id !== externalProductId) throw new Error("ALIEXPRESS_SOURCE_PRODUCT_CHANGED");
+      verifiedAliExpressProduct = verified.product;
+      const officialCost = Number(verifiedAliExpressProduct.price);
+      if (!Number.isFinite(officialCost) || officialCost < 0 || Math.abs(officialCost - Number(supplierCost)) > 0.0001) throw new Error("ALIEXPRESS_SOURCE_COST_CHANGED");
+      if (verifiedAliExpressProduct.currency && currency !== verifiedAliExpressProduct.currency) throw new Error("ALIEXPRESS_SOURCE_CURRENCY_CHANGED");
+      originalPayload = { provider: "aliexpress", import_method: "aliexpress_api", product: verifiedAliExpressProduct.raw, variants: verifiedAliExpressProduct.variants };
+    }
     let verifiedCjVariants: Map<string, NonNullable<Awaited<ReturnType<typeof getCjProduct>>["variants"]>[number]> | null = null;
     if (isCjApiImport) {
       const stored = await readCjCredentials();
@@ -321,8 +354,20 @@ export async function createGlobalProduct(form: FormData) {
       if (String(verifiedProduct.pid ?? "") !== externalProductId || !Array.isArray(verifiedProduct.variants) || !verifiedProduct.variants.length) throw new Error("CJ_SOURCE_PRODUCT_CHANGED");
       verifiedCjVariants = new Map(verifiedProduct.variants.flatMap(variant => variant.vid ? [[String(variant.vid), variant] as const] : []));
       if (!verifiedCjVariants.size) throw new Error("CJ_SOURCE_VARIANTS_MISSING");
-      originalPayload = { provider: "cj", import_method: "cj_api", product: verifiedProduct };
+      originalPayload = {
+        provider: "cj",
+        import_method: "cj_api",
+        product: { pid: externalProductId },
+        variants: verifiedProduct.variants.slice(0, 100).map(variant => ({
+          vid: variant.vid,
+          pid: variant.pid,
+          variantSku: variant.variantSku,
+          variantSellPrice: variant.variantSellPrice,
+        })),
+      };
     }
+    const rawVariantsValue = form.get("variants_json");
+    if (typeof rawVariantsValue === "string" && rawVariantsValue.length > 16000) throw new Error("INVALID_VARIANTS_TOO_LARGE");
     const variantsRaw = text(form, "variants_json", 16000);
     let variants: Array<Record<string, unknown>> = [];
     if (variantsRaw) {
@@ -330,6 +375,7 @@ export async function createGlobalProduct(form: FormData) {
       if (!Array.isArray(parsed) || parsed.length > 100) throw new Error("INVALID_VARIANTS");
       if (isCjApiImport && parsed.length === 0) throw new Error("INVALID_VARIANTS");
       const sourceVariantIds = new Set<string>();
+      const verifiedAliExpressVariants = new Map((verifiedAliExpressProduct?.variants ?? []).map(variant => [variant.id, variant]));
       variants = parsed.map((entry, index) => {
         if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("INVALID_VARIANTS");
         const row = entry as Record<string, unknown>;
@@ -337,11 +383,16 @@ export async function createGlobalProduct(form: FormData) {
         if (!variantName) throw new Error("INVALID_VARIANTS");
         const sourceVariantId = String(row.sourceVariantId ?? row.source_variant_id ?? "").trim().slice(0, 200);
         if (isCjApiImport && (!sourceVariantId || sourceVariantIds.has(sourceVariantId))) throw new Error("INVALID_CJ_SOURCE_VARIANT");
+        if (isAliExpressApiImport && (!sourceVariantId || sourceVariantIds.has(sourceVariantId))) throw new Error("INVALID_ALIEXPRESS_SOURCE_VARIANT");
         if (sourceVariantId) sourceVariantIds.add(sourceVariantId);
         const providerVariant = verifiedCjVariants?.get(sourceVariantId);
+        const verifiedAliExpressVariant = verifiedAliExpressVariants.get(sourceVariantId);
         if (isCjApiImport && (!providerVariant || (providerVariant.pid && String(providerVariant.pid) !== externalProductId))) throw new Error("INVALID_CJ_SOURCE_VARIANT");
+        if (isAliExpressApiImport && (!verifiedAliExpressVariant || (verifiedAliExpressVariant.price && Math.abs(Number(verifiedAliExpressVariant.price) - Number(row.supplierCost ?? row.supplier_cost)) > 0.0001))) throw new Error("INVALID_ALIEXPRESS_SOURCE_VARIANT");
         const variantCost = isCjApiImport
           ? decimal(String(providerVariant?.variantSellPrice ?? ""), "CJ_VARIANT_COST")
+          : isAliExpressApiImport
+            ? decimal(String(verifiedAliExpressVariant?.price ?? supplierCost), "ALIEXPRESS_VARIANT_COST")
           : String(row.supplierCost ?? row.supplier_cost ?? supplierCost);
         const variantShipping = String(row.shippingCost ?? row.shipping_cost ?? internationalShipping);
         const variantFx = String(row.fxRate ?? row.fx_rate ?? fxRate);
@@ -357,6 +408,7 @@ export async function createGlobalProduct(form: FormData) {
         const result = calculateGlobalSellingPrice({ supplierProductCost: profitAdjustedVariantCost, internationalShipping: variantShipping, exchangeRateToEgp: variantFx, otherCostsEgp: variantFees }, variantRule);
         const submittedStock = Number(row.stockQuantity ?? row.stock_quantity ?? stock);
         if (!Number.isInteger(submittedStock) || submittedStock < 0) throw new Error("INVALID_VARIANTS");
+        if (isAliExpressApiImport && verifiedAliExpressVariant?.stock !== null && verifiedAliExpressVariant?.stock !== undefined && submittedStock !== verifiedAliExpressVariant.stock) throw new Error("INVALID_ALIEXPRESS_SOURCE_VARIANT");
         const quoteProof = row.shippingQuoteProof;
         const quoteRecord = quoteProof && typeof quoteProof === "object" && !Array.isArray(quoteProof) ? quoteProof as Record<string, unknown> : null;
         const sourceWarehouseId = String(row.sourceWarehouseId ?? row.source_warehouse_id ?? "").trim().slice(0, 40);
@@ -364,7 +416,7 @@ export async function createGlobalProduct(form: FormData) {
         const quoteVerified = isCjApiImport && quoteProof !== null && quoteProof !== undefined
           ? verifyCjShippingQuote(quoteProof, { variantId: sourceVariantId, warehouseId: sourceWarehouseId, costUsd: variantShipping })
           : false;
-        const variantStock = isCjApiImport ? (quoteVerified ? Number(quoteRecord?.stockQuantity) : 0) : submittedStock;
+        const variantStock = isCjApiImport ? (quoteVerified ? Number(quoteRecord?.stockQuantity) : 0) : isAliExpressApiImport ? verifiedAliExpressVariant?.stock ?? 0 : submittedStock;
         if (isCjApiImport && submittedStock > 0 && (!quoteVerified || !sourceWarehouseId || quoteRecord?.originCountry !== sourceWarehouseCountry || quoteRecord?.warehouseName == null)) throw new Error("INVALID_CJ_SHIPPING_QUOTE");
         return {
           name: { ar: variantName, en: String(row.nameEn ?? row.name_en ?? variantName).trim().slice(0, 120) },
@@ -386,13 +438,46 @@ export async function createGlobalProduct(form: FormData) {
         };
       });
     }
+    if (isAliExpressApiImport && verifiedAliExpressProduct?.variants.length && variants.length !== verifiedAliExpressProduct.variants.length) throw new Error("ALIEXPRESS_SOURCE_VARIANTS_CHANGED");
+    if (isAliExpressApiImport && !variants.length && verifiedAliExpressProduct?.stock !== null && verifiedAliExpressProduct?.stock !== undefined && stock !== verifiedAliExpressProduct.stock) throw new Error("ALIEXPRESS_SOURCE_STOCK_CHANGED");
     const lowestVariant = variants.length ? variants.reduce((min, row) => Number(row.sale_price) < Number(min.sale_price) ? row : min, variants[0]) : null;
     const baseVariantCost = lowestVariant?.source_cost_snapshot as Record<string, unknown> | undefined;
     const baseSale = lowestVariant ? String(lowestVariant.sale_price) : price.sellingPriceEgp;
     const finalStock = variants.length ? variants.reduce((sum, row) => sum + Number(row.stock_quantity), 0) : stock;
-    const { data: productId, error } = await db.rpc("create_global_catalog_product", { p_input: {
+    const importImages = images.map((storedUrl, index) => ({
+      source_url: verifiedAliExpressProduct?.images[index] ?? storedUrl,
+      stored_url: storedUrl,
+      sort_order: index,
+      is_primary: index === 0,
+    }));
+    const importVariants = variants.map((variant, index) => {
+      const sourceCost = variant.source_cost_snapshot as Record<string, unknown> | undefined;
+      const externalVariantId = String(variant.source_variant_id ?? `option-${index + 1}`);
+      return {
+        external_variant_id: externalVariantId,
+        name: variant.name,
+        sku: variant.sku,
+        stock_quantity: variant.stock_quantity,
+        is_available: variant.is_available,
+        supplier_currency: currency,
+        supplier_price: String(sourceCost?.supplier_cost ?? supplierCost),
+        supplier_shipping: String(sourceCost?.shipping ?? internationalShipping),
+        original_payload: verifiedAliExpressProduct?.variants.find(item => item.id === externalVariantId) ?? {},
+      };
+    });
+    const importPrice = {
+      currency,
+      supplier_cost: String(baseVariantCost?.supplier_cost ?? supplierCost),
+      shipping_cost: String(baseVariantCost?.shipping ?? internationalShipping),
+      fx_rate: String(baseVariantCost?.fx_rate ?? fxRate),
+      landed_cost_egp: String(baseVariantCost?.landed_cost ?? price.landedCostEgp),
+      sale_price_egp: baseSale,
+      margin_percent: selectedRule?.method === "percentage" ? selectedRule.value : margin,
+      pricing_snapshot: selectedRule ? { id: selectedRule.id, scope: selectedRule.scope, method: selectedRule.method, value: selectedRule.value } : { method: manual ? "manual" : "percentage", value: manual || margin },
+    };
+    const { data: productId, error } = await db.rpc("create_global_catalog_product_with_metadata", { p_input: {
       provider_id: providerId, supplier_id: supplierId, external_product_id: externalProductId,
-      source_type: isCjApiImport ? "official_api" : "manual",
+      source_type: isCjApiImport || isAliExpressApiImport ? "official_api" : "manual",
       source_url: sourceUrl || null, name: { ar: arabicName, en: englishName || arabicName },
       description: { ar: arabicDescription, en: englishDescription || arabicDescription },
       original_name: { source: englishName || arabicName }, original_description: { source: englishDescription || arabicDescription },
@@ -406,22 +491,80 @@ export async function createGlobalProduct(form: FormData) {
       loss_approval_note: lossAllowed ? lossApprovalNote : null,
       sale_price: baseSale, stock_quantity: finalStock, eta_days_min: etaMin, eta_days_max: etaMax,
       return_policy: { ar: text(form, "return_policy_ar", 1000), en: text(form, "return_policy_en", 1000) }, variants,
-    } });
-    if (error || !productId) return { ok: false, message: error?.code === "23505" ? "هذا المنتج مستورد مسبقًا من المصدر نفسه." : error?.message?.includes("below landed cost") ? "سعر البيع أقل من التكلفة الواصلة؛ فعّل موافقة الخسارة فقط بقرار إداري موثق." : "تعذر حفظ المنتج العالمي. راجع سجل الإدخال والمصدر والمورد." };
-    if (isCjApiImport) {
-      const publishResult = await db.rpc("set_global_product_status", { p_product_id: productId, p_status: "published" });
-      if (publishResult.error) return { ok: false, message: "حُفظ المنتج لكن تعذر نشره تلقائيًا. تحقق من مخزون المنتج وحالة الموافقة." };
+    }, p_images: importImages, p_variants: importVariants, p_price: importPrice,
+      p_idempotency_key: `global-import:${providerId}:${externalProductId}` });
+    if (error || !productId) {
+      const errorCode = error?.code ?? "PRODUCT_ID_MISSING";
+      const databaseMessage = error?.message ?? "";
+      console.error("matjark_global_product_import", JSON.stringify({ operation: "create_global_catalog_product", provider: providerId, dbCode: errorCode }));
+      const safeDatabaseMessage = databaseMessage.replace(/[\r\n\t]+/g, " ").slice(0, 180);
+      const databaseValidationMessage = databaseMessage.includes("Original source payload")
+        ? "بيانات المصدر تجاوزت حد الحفظ الآمن."
+        : databaseMessage.includes("Global product images")
+          ? "روابط الصور ليست من مساحة صور المنتجات المعتمدة."
+          : databaseMessage.includes("Global product input")
+            ? "إحدى القيم الأساسية للمنتج غير صالحة."
+            : databaseMessage.includes("Global variant price or source cost")
+              ? "سعر المورد أو تكلفة الشحن أو سعر الخيار غير صالح."
+              : databaseMessage.includes("Global product variant")
+                ? "بيانات أحد خيارات المنتج غير صالحة."
+                : databaseMessage.includes("Supplier is not active")
+                  ? "المورد المحدد غير نشط لهذه المنصة؛ اختر موردًا نشطًا."
+                  : databaseMessage.includes("Global category is inactive")
+                    ? "التصنيف المحدد غير نشط؛ اختر تصنيفًا آخر."
+                    : databaseMessage.includes("Sale price is below landed cost")
+                      ? "سعر البيع أقل من التكلفة الواصلة دون اعتماد خسارة."
+                      : databaseMessage.includes("An explicit loss approval note")
+                        ? "يلزم تسجيل ملاحظة اعتماد قبل السماح بسعر أقل من التكلفة."
+                        : null;
+      const message = errorCode === "23505"
+        ? "هذا المنتج مستورد مسبقًا من المصدر نفسه."
+        : errorCode === "2201B"
+          ? "فشل تحقق رابط المصدر في قاعدة البيانات (2201B). لم يُسجّل المنتج أو متجره؛ طبّق Migration 0120 ثم أعد الاستيراد."
+        : error?.message?.includes("below landed cost")
+          ? "سعر البيع أقل من التكلفة الواصلة؛ فعّل موافقة الخسارة فقط بقرار إداري موثق."
+          : databaseValidationMessage
+            ? databaseValidationMessage
+          : errorCode === "PGRST202" || errorCode === "42883"
+            ? "قاعدة البيانات لا تعرض دالة حفظ المنتجات الجديدة؛ أعد تطبيق ترحيل 0115 ثم حدّث مخطط PostgREST."
+            : errorCode === "42501"
+              ? "حسابك لا يملك صلاحية إدارة الكتالوج أو الكتابة إلى مصدر المنتجات."
+              : errorCode === "23503"
+                ? "المورد أو التصنيف المحدد لم يعد موجودًا أو نشطًا. أعد اختيارهما."
+                : errorCode === "23514" || errorCode === "22023"
+                  ? `رفضت قاعدة البيانات بيانات المنتج (${errorCode})${safeDatabaseMessage ? `: ${safeDatabaseMessage}` : ". راجع السعر والصور والخيارات والتصنيف والمخزون."}`
+                  : `تعذر حفظ المنتج في قاعدة البيانات (رمز ${errorCode}). لم يُسجّل كمنتج مستورد.`;
+      return { ok: false, message };
     }
-    revalidatePath("/admin/dropshipping"); revalidatePath("/admin/dropshipping/products"); revalidatePath("/global-products"); revalidatePath("/store");
-    return { ok: true, message: isCjApiImport
-      ? `نُشر المنتج ${String(productId)} مباشرة في المتجر بالسعر بالجنيه.`
-      : `حُفظ المنتج ${String(productId)} للمراجعة. لم يُنشر للعميل بعد.` };
+    revalidatePath("/admin/dropshipping"); revalidatePath("/admin/dropshipping/products"); revalidatePath("/admin/dropshipping/stores");
+    revalidatePath("/api/global-products"); revalidatePath("/api/global-stores");
+    return { ok: true, message: `حُفظ المنتج ${String(productId)} للمراجعة مع سجل السعر والصور والخيارات. لم يُنشر للعميل بعد.` };
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
     const message = code === "INVALID_LOSS_APPROVAL"
       ? "أدخل سببًا واضحًا لا يقل عن خمسة أحرف قبل اعتماد سعر دون التكلفة."
+      : code === "INVALID_SOURCE_JSON_TOO_LARGE"
+        ? "بيانات المصدر المرسلة أكبر من الحد؛ أعد جلب المنتج، وسيُتحقق من بياناته كاملة على الخادم."
+        : code === "INVALID_SOURCE_JSON"
+          ? "بيانات المصدر غير صالحة أو مبتورة؛ أعد جلب تفاصيل المنتج من المورد ثم أعد المحاولة."
+          : code === "INVALID_VARIANTS_TOO_LARGE"
+            ? "بيانات الخيارات أكبر من الحد؛ قلّل الخيارات المختارة وأعد الاستيراد."
+            : code === "INVALID_VARIANTS"
+              ? "بيانات خيارات المورد غير مكتملة أو غير صالحة. أعد جلب تفاصيل المنتج وخياراته."
+              : code === "INVALID_IMAGES"
+                ? "لم تُقبل صور المنتج. أعد نسخ الصور إلى تخزين صور المنتجات ثم أعد المحاولة."
+                : code === "INVALID_STOCK_OR_ETA"
+                  ? "قيمة المخزون أو مدة التوصيل التي أعادها المورد غير صالحة. حدّث بيانات المنتج."
+                  : code === "INVALID_CJ_SOURCE_PRODUCT"
+                    ? "معرّف المنتج لا يطابق استجابة CJ الرسمية؛ أعد البحث وجلب التفاصيل."
+                    : code === "INVALID_CJ_SOURCE_VARIANT"
+                      ? "أحد معرّفات الخيارات لا يطابق بيانات CJ الرسمية؛ أعد جلب الخيارات."
       : code === "CJ_API_IMPORT_REQUIRED"
         ? "يجب جلب منتج CJ من البحث الرسمي داخل مركز الاستيراد قبل حفظه."
+        : code === "ALIEXPRESS_API_IMPORT_REQUIRED"
+          ? "يجب جلب المنتج من واجهة AliExpress الرسمية داخل مركز الاستيراد."
+          : code.startsWith("ALIEXPRESS_")
+            ? "تغيرت بيانات المنتج لدى AliExpress أو تعذر التحقق منها. أعد جلب التفاصيل قبل الاستيراد."
         : code === "INVALID_CJ_SHIPPING_QUOTE"
           ? "انتهى عرض الشحن أو لم يطابق الخيار والمستودع المختارين. حدّث المخزون واطلب تقديرًا جديدًا."
           : code.startsWith("CJ_API_") || code.startsWith("CJ_")
@@ -429,7 +572,7 @@ export async function createGlobalProduct(form: FormData) {
             : code.startsWith("INVALID_CJ_")
               ? "بيانات المنتج أو الخيارات لا تطابق ما أعادته CJ. أعد جلب تفاصيل المنتج بدل تعديل JSON يدويًا."
               : code.startsWith("INVALID_")
-                ? "تحقق من الاسم والأرقام والصور وJSON للمتغيرات والمصدر."
+                ? `فشل التحقق من بيانات المنتج (${code}). أعد جلب تفاصيل المنتج وأرسل هذا الرمز للدعم.`
                 : "تعذر حفظ المنتج. راجع بيانات المورد والاتصال ثم أعد المحاولة.";
     return { ok: false, message };
   }
@@ -442,8 +585,104 @@ export async function setGlobalProductStatus(form: FormData) {
   if (!/^[0-9a-f-]{36}$/i.test(productId)) return { ok: false, message: "معرّف المنتج غير صالح." };
   const { error } = await db.rpc("set_global_product_status", { p_product_id: productId, p_status: status });
   if (error) return { ok: false, message: status === "published" ? "تعذر النشر؛ تحقق من المخزون والصلاحيات وحالة المصدر." : "تعذر تحديث حالة المنتج." };
-  revalidatePath("/admin/dropshipping/products"); revalidatePath("/global-products"); revalidatePath("/store");
+  const { data: product } = await db.from("products").select("slug").eq("id", productId).maybeSingle();
+  revalidatePath("/admin/dropshipping/products"); revalidatePath("/admin/dropshipping/stores");
+  revalidatePath("/api/global-products"); revalidatePath("/api/global-stores");
+  if (product?.slug) revalidatePath(`/api/global-products/${encodeURIComponent(product.slug)}`);
   return { ok: true, message: "تم تحديث حالة المنتج العالمي." };
+}
+
+export async function setGlobalCategoryStoreStatus(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/stores");
+  const storeId = text(form, "store_id", 40);
+  const status = text(form, "status", 20);
+  if (!/^[0-9a-f-]{36}$/i.test(storeId) || !["active", "paused", "archived"].includes(status)) {
+    return { ok: false, message: "معرّف المتجر أو حالته غير صالحين." };
+  }
+  const { error } = await db.rpc("set_global_category_store_status", { p_store_id: storeId, p_status: status });
+  if (error) return { ok: false, message: "تعذر تحديث حالة متجر المنتجات العالمية. تحقق من Migration 0117 وصلاحية إدارة الكتالوج." };
+  revalidatePath("/admin/dropshipping/stores");
+  revalidatePath(`/admin/dropshipping/stores/${storeId}`);
+  revalidatePath("/api/global-stores");
+  revalidatePath("/api/global-products");
+  return { ok: true, message: "تم تحديث حالة متجر التصنيف العالمي." };
+}
+
+export async function updateGlobalProductPresentation(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
+  const productId = text(form, "product_id", 40);
+  const { data: previousProduct } = await db
+    .from("products")
+    .select("slug,global_store_id")
+    .eq("id", productId)
+    .maybeSingle();
+  const nameAr = text(form, "name_ar", 160);
+  const nameEn = text(form, "name_en", 160);
+  const descriptionAr = text(form, "description_ar", 4000);
+  const descriptionEn = text(form, "description_en", 4000);
+  const categoryId = text(form, "category_id", 40);
+  const imageUrls = text(form, "images", 24000).split(/\r?\n|,/).map(value => value.trim()).filter(Boolean);
+  const rawDiscountPrice = text(form, "discount_price", 40);
+  const etaMin = Number(text(form, "eta_days_min", 4));
+  const etaMax = Number(text(form, "eta_days_max", 4));
+  if (!/^[0-9a-f-]{36}$/i.test(productId) || nameAr.length < 2 || !nameEn
+    || !/^[0-9a-f-]{36}$/i.test(categoryId) || imageUrls.length < 1 || imageUrls.length > 12
+    || !Number.isInteger(etaMin) || !Number.isInteger(etaMax) || etaMin < 0 || etaMax < etaMin) {
+    return { ok: false, message: "أكمل الاسم والتصنيف والصور ومدة التوصيل ببيانات صالحة." };
+  }
+  try {
+    const salePrice = decimal(text(form, "sale_price", 40), "SALE_PRICE");
+    const parsedDiscountPrice = rawDiscountPrice ? decimal(rawDiscountPrice, "DISCOUNT_PRICE") : null;
+    const discountPrice = parsedDiscountPrice && Number(parsedDiscountPrice) > 0 ? parsedDiscountPrice : null;
+    const { error } = await db.rpc("update_global_product_presentation", {
+      p_product_id: productId,
+      p_name: { ar: nameAr, en: nameEn },
+      p_description: { ar: descriptionAr, en: descriptionEn },
+      p_category_id: categoryId,
+      p_images: imageUrls,
+      p_sale_price: salePrice,
+      p_discount_price: discountPrice,
+      p_eta_min: etaMin,
+      p_eta_max: etaMax,
+      p_return_policy: { ar: text(form, "return_policy_ar", 1000), en: text(form, "return_policy_en", 1000) },
+    });
+    if (error) {
+      console.error("matjark_global_product_presentation", JSON.stringify({
+        operation: "update_global_product_presentation",
+        dbCode: error.code,
+      }));
+      const databaseMessage = error.message ?? "";
+      const message = error.code === "23514"
+        ? databaseMessage.includes("below landed cost")
+          ? "لا يمكن أن يقل سعر البيع أو الخصم عن التكلفة الواصلة دون اعتماد خسارة مسجل."
+          : databaseMessage.includes("category")
+            ? "التصنيف المحدد غير نشط أو غير متاح؛ اختر تصنيفًا نشطًا."
+            : "رفضت قاعدة البيانات بيانات العرض بسبب قيد للمنتج أو السعر."
+        : error.code === "22023"
+          ? "بيانات العرض غير صالحة؛ تحقق من الاسم والتصنيف والصور والأسعار ومدد التوصيل."
+          : error.code === "23503"
+            ? "المنتج أو التصنيف لم يعد موجودًا؛ أعد تحميل الصفحة واختر تصنيفًا نشطًا."
+            : error.code === "42501"
+              ? "لا تملك صلاحية تعديل المنتجات العالمية."
+              : error.code === "PGRST202" || error.code === "42883"
+                ? "دالة تحديث المنتج غير متاحة في قاعدة البيانات؛ طبّق Migration 0115 ثم حدّث مخطط PostgREST."
+                : `تعذر تحديث بيانات العرض (رمز قاعدة البيانات ${error.code}). لم تُحفظ التغييرات.`;
+      return { ok: false, message };
+    }
+    const { data: product } = await db.from("products").select("slug").eq("id", productId).maybeSingle();
+    revalidatePath("/admin/dropshipping/products");
+    revalidatePath(`/admin/dropshipping/products/${productId}`);
+    if (previousProduct?.global_store_id) {
+      revalidatePath(`/admin/dropshipping/stores/${previousProduct.global_store_id}`);
+    }
+    revalidatePath("/admin/dropshipping/stores");
+    revalidatePath("/api/global-products");
+    revalidatePath("/api/global-stores");
+    if (product?.slug) revalidatePath(`/api/global-products/${encodeURIComponent(product.slug)}`);
+    return { ok: true, message: "تم تحديث بيانات العرض وحفظ نسخة جديدة من السعر. تكلفة المورد لم تتغير." };
+  } catch {
+    return { ok: false, message: "تحقق من سعر البيع والخصم وبيانات العرض." };
+  }
 }
 
 export async function reviewGlobalPurchase(form: FormData) {

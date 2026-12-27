@@ -104,6 +104,11 @@ export function DashboardSidebar({ kind, permissions = ["*"], isOwner = false, i
           className="flex min-h-11 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-bold text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)]">
           <Store size={18} /><span>العودة إلى المتجر</span>
         </a>
+        <form action="/auth/logout" method="post" onSubmit={() => setOpen(false)}>
+          <button type="submit" className="mt-1 flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-bold text-red-700 transition-colors hover:bg-red-50">
+            <X size={18} /><span>تسجيل الخروج من الإدارة</span>
+          </button>
+        </form>
       </div>
     </nav>
   );
