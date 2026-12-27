@@ -75,26 +75,44 @@ export async function exchangeAliExpressCode(code: string): Promise<AliExpressCr
     throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_RESPONSE_${responseKind}_${response.status}`, "AliExpress token endpoint did not return valid JSON.");
   }
   const candidate = data as Record<string, unknown>;
-  const nested = candidate.data && typeof candidate.data === "object" && !Array.isArray(candidate.data)
-    ? candidate.data as Record<string, unknown>
-    : null;
-  if (nested) {
-    data = { ...candidate, ...nested } as AliExpressTokenResponse;
-  }
+  const flattened: Record<string, unknown> = { ...candidate };
+  const visited = new Set<Record<string, unknown>>();
+  const visit = (value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    const record = value as Record<string, unknown>;
+    if (visited.has(record)) return;
+    visited.add(record);
+    Object.assign(flattened, record);
+    for (const child of Object.values(record)) visit(child);
+  };
+  visit(candidate);
+  data = flattened as AliExpressTokenResponse;
   if (!response.ok) {
-    const apiError = typeof data.error === "string" ? data.error : typeof candidate.error === "string" ? candidate.error : null;
+    const apiError = typeof data.error === "string" ? data.error
+      : typeof data.error_code === "string" || typeof data.error_code === "number" ? String(data.error_code)
+      : typeof candidate.error === "string" ? candidate.error
+      : typeof candidate.error_code === "string" || typeof candidate.error_code === "number" ? String(candidate.error_code)
+      : null;
     const safeError = apiError && /^[A-Z0-9_.:-]{1,64}$/i.test(apiError) ? apiError : `HTTP_${response.status}`;
     throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_${safeError.toUpperCase()}`, `AliExpress token exchange failed (${response.status}).`);
   }
-  if (typeof data.access_token !== "string" || !data.access_token.trim() || typeof data.refresh_token !== "string" || !data.refresh_token.trim()) {
+  const accessToken = typeof data.access_token === "string" ? data.access_token
+    : typeof data.accessToken === "string" ? data.accessToken
+    : typeof data.access_token_value === "string" ? data.access_token_value
+    : null;
+  const refreshToken = typeof data.refresh_token === "string" ? data.refresh_token
+    : typeof data.refreshToken === "string" ? data.refreshToken
+    : typeof data.refresh_token_value === "string" ? data.refresh_token_value
+    : null;
+  if (!accessToken?.trim() || !refreshToken?.trim()) {
     throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID_FIELDS", "AliExpress token response did not contain access and refresh tokens.");
   }
   const now = Date.now();
   const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 0;
   const refreshExpiresIn = typeof data.refresh_expires_in === "number" ? data.refresh_expires_in : (typeof data.refresh_token_valid_time === "number" ? data.refresh_token_valid_time : 0);
   return {
-    accessToken: data.access_token,
-    refreshToken: data.refresh_token,
+    accessToken,
+    refreshToken,
     accessTokenExpiresAt: new Date(now + expiresIn * 1000).toISOString(),
     refreshTokenExpiresAt: new Date(now + refreshExpiresIn * 1000).toISOString(),
     accountId: typeof data.account === "string" ? data.account : undefined,

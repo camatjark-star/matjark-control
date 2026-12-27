@@ -8,6 +8,8 @@ export type AliExpressTokenResponse = {
   user_nick?: string;
   error?: string;
   error_description?: string;
+  error_msg?: string;
+  error_code?: string | number;
   [key: string]: unknown;
 };
 
