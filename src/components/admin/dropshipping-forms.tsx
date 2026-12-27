@@ -333,7 +333,10 @@ function CjProductImportPanel({ suppliers, categories, onApply }: { suppliers: {
         data.set("original_payload_json", JSON.stringify({ provider: "cj", import_method: "cj_api", product: detail, variants: detail.variants }));
         const result = await createGlobalProduct(data);
         if (result.ok) published += 1;
-        else failed += 1;
+        else {
+          failed += 1;
+          setMessage(`فشل نشر ${detail.name}: ${result.message}`);
+        }
       } catch {
         failed += 1;
       }

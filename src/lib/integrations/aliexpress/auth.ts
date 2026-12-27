@@ -2,6 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { AliExpressCredentials, AliExpressTokenResponse } from "./types";
 import { AliExpressIntegrationError } from "./errors";
 
+export const DEFAULT_ALIEXPRESS_TOKEN_URL = "https://api-sg.aliexpress.com/oauth/access_token";
+
 export function hashOAuthValue(value: string) { return createHash("sha256").update(value).digest("hex"); }
 export function newOAuthState() { return randomBytes(32).toString("base64url"); }
 
@@ -17,7 +19,7 @@ export async function aliexpressConfig() {
   const appSecret = stored?.appSecret || process.env.ALIEXPRESS_APP_SECRET?.trim();
   const callbackUrl = stored?.callbackUrl || process.env.ALIEXPRESS_CALLBACK_URL?.trim() || "https://control.matjark.store/api/integrations/aliexpress/callback";
   const authorizeUrl = process.env.ALIEXPRESS_OAUTH_AUTHORIZE_URL?.trim() || "https://api-sg.aliexpress.com/oauth/authorize";
-  const tokenUrl = process.env.ALIEXPRESS_OAUTH_TOKEN_URL?.trim() || "https://oauth.aliexpress.com/token";
+  const tokenUrl = process.env.ALIEXPRESS_OAUTH_TOKEN_URL?.trim() || DEFAULT_ALIEXPRESS_TOKEN_URL;
   const apiBaseUrl = process.env.ALIEXPRESS_API_BASE_URL?.trim() || "https://api-sg.aliexpress.com/sync";
   return { appKey, appSecret, callbackUrl, authorizeUrl, tokenUrl, apiBaseUrl };
 }

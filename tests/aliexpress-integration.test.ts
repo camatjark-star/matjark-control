@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hashOAuthValue, newOAuthState, safeEqualHex } from "../src/lib/integrations/aliexpress/auth";
+import { DEFAULT_ALIEXPRESS_TOKEN_URL, hashOAuthValue, newOAuthState, safeEqualHex } from "../src/lib/integrations/aliexpress/auth";
 import { signAliExpressParams } from "../src/lib/integrations/aliexpress/signature";
 import { positiveInteger, requiredString } from "../src/lib/integrations/aliexpress/schemas";
 import { encryptProviderSecret, decryptProviderSecret } from "../src/lib/dropshipping/secret-vault";
+
+test("AliExpress OAuth uses the official Singapore POST token endpoint", () => {
+  assert.equal(DEFAULT_ALIEXPRESS_TOKEN_URL, "https://api-sg.aliexpress.com/oauth/access_token");
+});
 
 test("AliExpress OAuth state is high entropy and replay-safe by constant-time hash comparison", () => {
   const state = newOAuthState();
