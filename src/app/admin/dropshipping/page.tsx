@@ -21,6 +21,7 @@ export default async function GlobalDropshippingAdminPage({ searchParams }: { se
     "credentials-missing": "مفاتيح AliExpress غير جاهزة أو تعذر قراءة بيانات الربط المشفرة.",
     "state-error": "تعذر إنشاء جلسة تفويض AliExpress في قاعدة البيانات.",
     "service-unavailable": "خدمة الربط غير متاحة حاليًا؛ تحقق من إعداد service role في الخادم.",
+    "token-exchange-failed": "تعذر تبادل تفويض AliExpress للحصول على التوكن.",
   };
   const integrationMessage = integrationMessages[integration] ?? (integration ? `نتيجة عملية التكامل: ${integration}` : "");
   const authStartedAt = monotonicNow();

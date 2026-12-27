@@ -19,7 +19,9 @@ export async function createClient() {
   const clientConstructionStartedAt = performance.now();
   const tracker = isPerformanceDiagnosticsEnabled() ? createSupabaseFetchTracker() : null;
   const client = createServerClient(url, key, {
-    cookieOptions: process.env.NODE_ENV === "production" ? undefined : { name: "matjark-control-auth" },
+    cookieOptions: process.env.NODE_ENV === "production"
+      ? { domain: ".matjark.store", sameSite: "lax", secure: true }
+      : { name: "matjark-control-auth" },
     ...(tracker ? { global: { fetch: tracker.fetch } } : {}),
     cookies: {
       getAll: () => cookieStore.getAll(),

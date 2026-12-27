@@ -21,7 +21,9 @@ export async function proxy(request: NextRequest) {
   const fetchTracker = diagnosticsEnabled ? createSupabaseFetchTracker() : null;
   const cookieMetrics = { reads: 0, readMs: 0, writes: 0, writtenCookies: 0, writeMs: 0 };
   const supabase = createServerClient(url, key, {
-    cookieOptions: process.env.NODE_ENV === "production" ? undefined : { name: "matjark-control-auth" },
+    cookieOptions: process.env.NODE_ENV === "production"
+      ? { domain: ".matjark.store", sameSite: "lax", secure: true }
+      : { name: "matjark-control-auth" },
     ...(fetchTracker ? { global: { fetch: fetchTracker.fetch } } : {}),
     cookies: {
       getAll: () => {

@@ -7,6 +7,8 @@ export function createClient() {
   return createBrowserClient(url, key, {
     // localhost cookies otherwise span ports; production keeps Supabase's
     // existing host-only cookie name so deployed sessions are not rotated.
-    cookieOptions: process.env.NODE_ENV === "production" ? undefined : { name: "matjark-control-auth" },
+    cookieOptions: process.env.NODE_ENV === "production"
+      ? { domain: ".matjark.store", sameSite: "lax", secure: true }
+      : { name: "matjark-control-auth" },
   });
 }

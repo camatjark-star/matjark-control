@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { encryptProviderSecret } from "@/lib/dropshipping/secret-vault";
 import { exchangeAliExpressCode, hashOAuthValue, safeEqualHex } from "@/lib/integrations/aliexpress/auth";
+import { AliExpressIntegrationError } from "@/lib/integrations/aliexpress/errors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -72,7 +73,12 @@ export async function GET(request: NextRequest) {
     response.cookies.delete("aliexpress_oauth_nonce");
     return response;
   } catch (error) {
-    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "failure", metadata: { code: error instanceof Error ? error.message : "unknown" } });
-    return redirect("token-exchange-failed");
+    const code = error instanceof AliExpressIntegrationError
+      ? error.code
+      : error instanceof Error && /^[A-Z0-9_]{1,64}$/.test(error.message)
+        ? error.message
+        : "ALIEXPRESS_TOKEN_EXCHANGE_FAILED";
+    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "failure", metadata: { code } });
+    return NextResponse.redirect(new URL(`/admin/dropshipping?integration=token-exchange-failed&oauth_code=${encodeURIComponent(code)}`, request.url));
   }
 }

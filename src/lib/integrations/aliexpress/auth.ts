@@ -49,17 +49,32 @@ export async function exchangeAliExpressCode(code: string): Promise<AliExpressCr
   const config = await requireAliExpressCredentials();
   if (!config.tokenUrl) throw new AliExpressIntegrationError("ALIEXPRESS_OAUTH_TOKEN_URL_MISSING");
   const url = new URL(config.tokenUrl);
-  url.searchParams.set("grant_type", "authorization_code");
-  url.searchParams.set("code", code);
-  url.searchParams.set("client_id", config.appKey!);
-  url.searchParams.set("client_secret", config.appSecret!);
-  url.searchParams.set("redirect_uri", config.callbackUrl);
-  const response = await fetch(url, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
+  const form = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    client_id: config.appKey!,
+    client_secret: config.appSecret!,
+    redirect_uri: config.callbackUrl,
+  });
+  let response = await fetch(url, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+    body: form.toString(),
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    const getUrl = new URL(config.tokenUrl);
+    for (const [key, value] of form) getUrl.searchParams.set(key, value);
+    response = await fetch(getUrl, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
+  }
   const raw = await response.text();
   let data: AliExpressTokenResponse;
   try { data = JSON.parse(raw) as AliExpressTokenResponse; } catch { throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID"); }
-  if (!response.ok || typeof data.access_token !== "string" || typeof data.refresh_token !== "string") {
-    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_EXCHANGE_FAILED", `AliExpress token exchange failed (${response.status}).`);
+  if (!response.ok) {
+    throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_HTTP_${response.status}`, `AliExpress token exchange failed (${response.status}).`);
+  }
+  if (typeof data.access_token !== "string" || typeof data.refresh_token !== "string") {
+    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID_FIELDS", "AliExpress token response did not contain access and refresh tokens.");
   }
   const now = Date.now();
   const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 0;
