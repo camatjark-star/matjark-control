@@ -65,8 +65,11 @@ create table if not exists public.global_product_sync_logs (
   response_metadata jsonb not null default '{}'::jsonb,
   idempotency_key text,
   created_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
   unique(provider_id,idempotency_key)
 );
+alter table public.global_product_sync_logs
+  add column if not exists created_at timestamptz not null default now();
 create index if not exists global_product_sync_logs_provider_created_idx
   on public.global_product_sync_logs(provider_id,created_at desc);
 
