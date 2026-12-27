@@ -16,11 +16,12 @@ export async function refreshAliExpressToken(credentials: AliExpressCredentials)
   const raw = await response.text();
   let data: AliExpressTokenResponse;
   try { data = JSON.parse(raw) as AliExpressTokenResponse; } catch { throw new AliExpressIntegrationError("ALIEXPRESS_REFRESH_RESPONSE_INVALID"); }
-  if (!response.ok || typeof data.access_token !== "string") throw new AliExpressIntegrationError("ALIEXPRESS_REFRESH_FAILED", `AliExpress refresh failed (${response.status}).`);
+  if (!response.ok) throw new AliExpressIntegrationError("ALIEXPRESS_REFRESH_FAILED", `AliExpress refresh failed (${response.status}).`);
+  if (typeof data.access_token !== "string" || !data.access_token.trim()) throw new AliExpressIntegrationError("ALIEXPRESS_REFRESH_RESPONSE_INVALID_FIELDS", "AliExpress refresh response did not contain access_token.");
   const now = Date.now();
   return {
     accessToken: data.access_token,
-    refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : credentials.refreshToken,
+    refreshToken: typeof data.refresh_token === "string" && data.refresh_token.trim() ? data.refresh_token : credentials.refreshToken,
     accessTokenExpiresAt: new Date(now + (typeof data.expires_in === "number" ? data.expires_in : 0) * 1000).toISOString(),
     refreshTokenExpiresAt: typeof data.refresh_expires_in === "number" ? new Date(now + data.refresh_expires_in * 1000).toISOString() : credentials.refreshTokenExpiresAt,
     accountId: credentials.accountId,

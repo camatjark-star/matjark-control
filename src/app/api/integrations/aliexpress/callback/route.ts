@@ -78,7 +78,9 @@ export async function GET(request: NextRequest) {
       : error instanceof Error && /^[A-Z0-9_]{1,64}$/.test(error.message)
         ? error.message
         : "ALIEXPRESS_TOKEN_EXCHANGE_FAILED";
-    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "failure", metadata: { code } });
+    const requestId = error instanceof AliExpressIntegrationError ? error.requestId : undefined;
+    const traceId = error instanceof AliExpressIntegrationError ? error.traceId : undefined;
+    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "failure", metadata: { code, request_id: requestId, trace_id: traceId } });
     return NextResponse.redirect(new URL(`/admin/dropshipping?integration=token-exchange-failed&oauth_code=${encodeURIComponent(code)}`, request.url));
   }
 }

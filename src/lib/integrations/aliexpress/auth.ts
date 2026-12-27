@@ -55,6 +55,7 @@ export async function exchangeAliExpressCode(code: string): Promise<AliExpressCr
     client_id: config.appKey!,
     client_secret: config.appSecret!,
     redirect_uri: config.callbackUrl,
+    need_refresh_token: "true",
   });
   let response = await fetch(url, {
     method: "POST",
@@ -87,14 +88,33 @@ export async function exchangeAliExpressCode(code: string): Promise<AliExpressCr
   };
   visit(candidate);
   data = flattened as AliExpressTokenResponse;
-  if (!response.ok) {
+  const responseRequestId = response.headers.get("x-request-id") || response.headers.get("x-requestid") || response.headers.get("x-trace-id") || null;
+  const candidateRequestId = typeof candidate.request_id === "string" ? candidate.request_id
+    : typeof candidate.requestId === "string" ? candidate.requestId
+    : typeof candidate.trace_id === "string" ? candidate.trace_id
+    : null;
+  const requestId = responseRequestId || candidateRequestId;
+  const traceId = response.headers.get("x-trace-id") || (typeof candidate.trace_id === "string" ? candidate.trace_id : null);
+  const embeddedErrorCode = typeof data.error_code === "string" || typeof data.error_code === "number"
+    ? String(data.error_code)
+    : typeof (data as Record<string, unknown>).code === "string" || typeof (data as Record<string, unknown>).code === "number"
+      ? String((data as Record<string, unknown>).code)
+      : null;
+  const embeddedErrorMessage = typeof data.error_msg === "string"
+    ? data.error_msg
+    : typeof data.error_description === "string"
+      ? data.error_description
+      : typeof data.error === "string"
+        ? data.error
+        : null;
+  if (!response.ok || embeddedErrorCode || embeddedErrorMessage) {
     const apiError = typeof data.error === "string" ? data.error
       : typeof data.error_code === "string" || typeof data.error_code === "number" ? String(data.error_code)
       : typeof candidate.error === "string" ? candidate.error
       : typeof candidate.error_code === "string" || typeof candidate.error_code === "number" ? String(candidate.error_code)
-      : null;
+      : embeddedErrorCode;
     const safeError = apiError && /^[A-Z0-9_.:-]{1,64}$/i.test(apiError) ? apiError : `HTTP_${response.status}`;
-    throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_${safeError.toUpperCase()}`, `AliExpress token exchange failed (${response.status}).`);
+    throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_${safeError.toUpperCase()}`, `AliExpress token exchange failed (${response.status}).`, requestId || undefined, traceId || undefined);
   }
   const accessToken = typeof data.access_token === "string" ? data.access_token
     : typeof data.accessToken === "string" ? data.accessToken
@@ -104,17 +124,46 @@ export async function exchangeAliExpressCode(code: string): Promise<AliExpressCr
     : typeof data.refreshToken === "string" ? data.refreshToken
     : typeof data.refresh_token_value === "string" ? data.refresh_token_value
     : null;
-  if (!accessToken?.trim() || !refreshToken?.trim()) {
-    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID_FIELDS", "AliExpress token response did not contain access and refresh tokens.");
+  if (!accessToken?.trim()) {
+    const topKeys = Object.keys(candidate).slice(0, 20).sort().join(",").replace(/[^a-zA-Z0-9_,]/g, "");
+    throw new AliExpressIntegrationError(
+      topKeys ? `ALIEXPRESS_TOKEN_INVALID_FIELDS_${topKeys.slice(0, 48)}` : "ALIEXPRESS_TOKEN_RESPONSE_INVALID_FIELDS",
+      "AliExpress token response did not contain an access token.",
+      requestId || undefined,
+      traceId || undefined,
+    );
   }
   const now = Date.now();
-  const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 0;
-  const refreshExpiresIn = typeof data.refresh_expires_in === "number" ? data.refresh_expires_in : (typeof data.refresh_token_valid_time === "number" ? data.refresh_token_valid_time : 0);
+  const parseExpirySeconds = (value: unknown) => {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      if (value > 100000000000) return Math.max(0, Math.ceil((value - now) / 1000));
+      if (value > 1000000000) return Math.max(0, Math.ceil((value * 1000 - now) / 1000));
+      return value;
+    }
+    if (typeof value !== "string") return 0;
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) return numeric;
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) ? Math.max(0, Math.ceil((timestamp - now) / 1000)) : 0;
+  };
+  const expiresIn = typeof data.expires_in === "number"
+    ? data.expires_in
+    : parseExpirySeconds(data.expire_time ?? data.w1_valid);
+  const refreshExpiresIn = typeof data.refresh_expires_in === "number"
+    ? data.refresh_expires_in
+    : typeof data.refresh_token_valid_time === "number"
+      ? data.refresh_token_valid_time
+      : parseExpirySeconds(data.refresh_expire_time ?? data.w2_valid);
   return {
     accessToken,
-    refreshToken,
+    refreshToken: refreshToken?.trim() || "",
     accessTokenExpiresAt: new Date(now + expiresIn * 1000).toISOString(),
     refreshTokenExpiresAt: new Date(now + refreshExpiresIn * 1000).toISOString(),
-    accountId: typeof data.account === "string" ? data.account : undefined,
+    accountId: typeof data.account === "string" ? data.account
+      : typeof data.account_id === "string" ? data.account_id
+      : typeof data.user_id === "string" ? data.user_id
+      : typeof data.platform_user_id === "string" ? data.platform_user_id
+      : typeof data.user_nick === "string" ? data.user_nick
+      : undefined,
   };
 }
