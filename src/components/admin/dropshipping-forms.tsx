@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import {
   createGlobalProduct, createGlobalSupplier, recordGlobalFinancialEntry, recordManualGlobalPurchase, saveGlobalPriceRule,
   reviewGlobalPurchase, saveGlobalProviderCredentials, setGlobalProductStatus,
-  updateGlobalTracking, retryGlobalJob, setGlobalSupplierStatus,
+  updateGlobalTracking, retryGlobalJob, setGlobalSupplierStatus, testAliExpressProviderConnection, disconnectAliExpressProvider, testPendingProviderConnection, disconnectPendingProvider,
 } from "@/app/admin/dropshipping/actions";
 import { createClient } from "@/lib/supabase/browser";
 import { uploadImageFile } from "@/lib/media/upload-image-client";
@@ -31,18 +31,39 @@ export function ProviderCredentialsForm({ providerId, providerName }: { provider
     <label htmlFor={`credentials-${providerId}`} className="text-xs font-bold">{providerId === "cj" ? "مفتاح CJ API (يُحفظ مشفرًا)" : "بيانات الربط المشفرة"}</label>
     {providerId === "cj"
       ? <input id={`credentials-${providerId}`} name="cj_api_key" type="password" required minLength={8} maxLength={200} autoComplete="new-password" spellCheck={false} className="min-h-11 rounded-xl border border-[var(--line)] bg-white p-3 text-left text-xs" dir="ltr"/>
-      : <textarea id={`credentials-${providerId}`} name="credentials_json" required minLength={2} maxLength={8000} rows={3} autoComplete="off" spellCheck={false} placeholder='{"client_id":"…","client_secret":"…"}' className="min-h-24 rounded-xl border border-[var(--line)] bg-white p-3 text-left text-xs" dir="ltr"/>}
+      : providerId === "aliexpress"
+      ? <div className="grid gap-2">
+        <input name="aliexpress_app_key" type="text" required minLength={3} maxLength={100} placeholder="App Key: 569188" className="min-h-11 rounded-xl border border-[var(--line)] bg-white p-3 text-left text-xs" dir="ltr"/>
+        <input name="aliexpress_app_secret" type="password" required minLength={8} maxLength={200} autoComplete="new-password" placeholder="App Secret" className="min-h-11 rounded-xl border border-[var(--line)] bg-white p-3 text-left text-xs" dir="ltr"/>
+        <input name="aliexpress_callback_url" type="url" required maxLength={500} defaultValue="https://control.matjark.store/api/integrations/aliexpress/callback" className="min-h-11 rounded-xl border border-[var(--line)] bg-white p-3 text-left text-xs" dir="ltr"/>
+      </div>
+      : <div className="grid gap-2">
+        <input name="app_key" type="text" required minLength={3} maxLength={200} placeholder="App Key / Developer ID" className="min-h-11 rounded-xl border border-[var(--line)] bg-white p-3 text-left text-xs" dir="ltr"/>
+        <input name="app_secret" type="password" required minLength={8} maxLength={300} autoComplete="new-password" placeholder="App Secret" className="min-h-11 rounded-xl border border-[var(--line)] bg-white p-3 text-left text-xs" dir="ltr"/>
+        {providerId === "temu" ? <input name="region" type="text" required minLength={2} maxLength={20} placeholder="Region: US / EU / Global" className="min-h-11 rounded-xl border border-[var(--line)] bg-white p-3 text-left text-xs" dir="ltr"/> : null}
+        {providerId !== "dsers" && providerId !== "1688" ? <input name="callback_url" type="url" required maxLength={500} defaultValue={providerId === "alibaba" ? "https://control.matjark.store/api/integrations/alibaba/callback" : "https://control.matjark.store"} className="min-h-11 rounded-xl border border-[var(--line)] bg-white p-3 text-left text-xs" dir="ltr"/> : null}
+      </div>}
     <input type="hidden" name="provider_id" value={providerId}/>
-    <button disabled={pending} className="min-h-10 rounded-xl bg-[var(--brand-orange)] px-4 text-sm font-bold text-white disabled:opacity-60">{pending ? "جارٍ التشفير والحفظ…" : `حفظ ربط ${providerName}`}</button>
-    <p className="text-xs leading-5 text-[var(--muted)]">يُخزن ciphertext خادميًا ولا يُعاد إلى المتصفح. في CJ أدخل API Key من My CJ → Authorization → API؛ حالة الاتصال تتطلب اختبارًا فعليًا.</p>
+    <button disabled={pending} className="min-h-10 rounded-xl bg-[var(--brand-orange)] px-4 text-sm font-bold text-white disabled:opacity-60">{pending ? "جارٍ التشفير والحفظ…" : providerId === "aliexpress" ? "حفظ بيانات AliExpress" : `حفظ ربط ${providerName}`}</button>
+    <p className="text-xs leading-5 text-[var(--muted)]">يُخزن ciphertext خادميًا ولا يُعاد إلى المتصفح. لـ AliExpress أدخل App Key وApp Secret وCallback URL المسجل في Console؛ يتم استخدام البيانات المحفوظة قبل متغيرات الخادم.</p>
     <ActionState state={state}/>
   </form>;
 }
 
 export function ProviderConnectionActions({ providerId }: { providerId: string }) {
-  const [testState, testAction, testing] = useFormAction(testCjProviderConnection);
-  const [removeState, removeAction, removing] = useFormAction(removeCjProviderCredentials);
-  if (providerId !== "cj") return <p className="mt-3 rounded-xl bg-[var(--surface)] p-3 text-xs leading-5 text-[var(--muted)]">اختبار الاتصال الفعلي غير متاح حتى اكتمال اعتماد المنصة وصلاحيات التطبيق الرسمية.</p>;
+  const testActionForProvider = providerId === "aliexpress" ? testAliExpressProviderConnection : providerId === "cj" ? testCjProviderConnection : testPendingProviderConnection;
+  const removeActionForProvider = providerId === "aliexpress" ? disconnectAliExpressProvider : providerId === "cj" ? removeCjProviderCredentials : disconnectPendingProvider;
+  const [testState, testAction, testing] = useFormAction(testActionForProvider);
+  const [removeState, removeAction, removing] = useFormAction(removeActionForProvider);
+  if (providerId === "aliexpress") return <div className="mt-3 grid gap-2 sm:grid-cols-3">
+    <a href="/api/integrations/aliexpress/start" className="inline-flex min-h-10 items-center justify-center rounded-lg bg-[var(--brand-orange)] px-3 text-xs font-bold text-white">بدء التفويض</a>
+    <form action={testAction}><button disabled={testing} className="min-h-10 w-full rounded-lg border border-[var(--line)] px-3 text-xs font-bold disabled:opacity-60">{testing ? "جارٍ الاختبار…" : "اختبار الاتصال"}</button><ActionState state={testState}/></form>
+    <form action={removeAction}><button disabled={removing} className="min-h-10 w-full rounded-lg border border-red-200 px-3 text-xs font-bold text-red-700 disabled:opacity-60">{removing ? "جارٍ الفصل…" : "فصل الحساب"}</button><ActionState state={removeState}/></form>
+  </div>;
+  if (!["cj", "aliexpress"].includes(providerId)) return <div className="mt-3 grid gap-2 sm:grid-cols-2">
+    <form action={testAction}><input type="hidden" name="provider_id" value={providerId}/><button disabled={testing} className="min-h-10 w-full rounded-lg border border-[var(--line)] px-3 text-xs font-bold disabled:opacity-60">اختبار الاتصال</button><ActionState state={testState}/></form>
+    <form action={removeAction}><input type="hidden" name="provider_id" value={providerId}/><button disabled={removing} className="min-h-10 w-full rounded-lg border border-red-200 px-3 text-xs font-bold text-red-700 disabled:opacity-60">فصل الحساب</button><ActionState state={removeState}/></form>
+  </div>;
   return <div className="mt-3 grid gap-2 sm:grid-cols-2">
     <form action={testAction}><button disabled={testing} className="min-h-10 w-full rounded-xl border border-[var(--line)] px-3 text-xs font-bold disabled:opacity-60">{testing ? "جارٍ اختبار الاتصال الفعلي…" : "اختبار اتصال CJ"}</button><ActionState state={testState}/></form>
     <form action={removeAction}><button disabled={removing} className="min-h-10 w-full rounded-xl border border-red-200 px-3 text-xs font-bold text-red-700 disabled:opacity-60">{removing ? "جارٍ فصل الربط…" : "حذف الربط المحلي"}</button><ActionState state={removeState}/></form>
@@ -53,9 +74,14 @@ function toArabicProductName(value: string) {
   if (/[-]*[-]*[-]*$/u.test(value) && /[\u0600-\u06ff]/.test(value)) return value.trim().slice(0, 160);
   const terms: Record<string, string> = {
     tights: "ليغينغ", training: "تدريب", clothes: "ملابس", clothing: "ملابس",
-    sports: "رياضية", sport: "رياضي", fitness: "لياقة", men: "رجالية", "men's": "رجالية",
-    women: "نسائية", "women's": "نسائية", elite: "إليت", phone: "هاتف", mobile: "هاتف",
-    case: "جراب", cover: "غطاء", protective: "حماية", leather: "جلد", magnetic: "مغناطيسي",
+    product: "منتج", women: "نسائية", man: "رجالي", men: "رجالي", "men's": "رجالي", "women's": "نسائي",
+    summer: "صيفي", winter: "شتوي", casual: "كاجوال", elegant: "أنيق", fashion: "موضة",
+    set: "طقم", pack: "مجموعة", piece: "قطعة", pieces: "قطع", for: "للـ",
+    cotton: "قطن", polyester: "بوليستر", leather: "جلد", silicone: "سيليكون", metal: "معدن",
+    portable: "محمول", rechargeable: "قابل للشحن", automatic: "أوتوماتيك", smart: "ذكي",
+    home: "منزلي", kitchen: "مطبخ", bathroom: "حمام", office: "مكتب", car: "سيارة",
+    sports: "رياضية", sport: "رياضي", fitness: "لياقة", elite: "إليت", phone: "هاتف", mobile: "هاتف",
+    case: "جراب", cover: "غطاء", protective: "حماية", magnetic: "مغناطيسي",
     holder: "حامل", charger: "شاحن", charging: "شحن", tablet: "تابلت", laptop: "حاسوب محمول",
     jacket: "جاكيت", jackets: "جاكيتات", suit: "بدلة", suits: "بدلات", new: "جديد",
     item: "قطعة", shoes: "أحذية", shorts: "شورت", shirt: "قميص", pants: "بنطلون",
@@ -70,6 +96,25 @@ function toArabicProductName(value: string) {
     return terms[clean] ?? word;
   }).join(" ").replace(/\s+/g, " ").trim();
   return translated.slice(0, 160);
+}
+
+function toArabicProductDescription(value: string) {
+  if (!value.trim()) return "";
+  const clean = value.replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
+  if (/[ -]/.test(clean) && !/[\u0600-\u06FF]/.test(clean)) {
+    const commonDescriptions: Record<string, string> = {
+      "high quality": "منتج عالي الجودة",
+      "durable": "مصنوع بجودة متانة",
+      "portable": "تصميم محمول وسهل الاستخدام",
+      "easy to use": "سهل الاستخدام",
+      "best gift": "اختيار مناسب للهدايا",
+      "home use": "مناسب للاستخدام المنزلي",
+    };
+    const lower = clean.toLowerCase();
+    const matched = Object.entries(commonDescriptions).filter(([phrase]) => lower.includes(phrase)).map(([, arabic]) => arabic);
+    if (matched.length) return `${matched.join(". ")}.`;
+  }
+  return clean.slice(0, 4000);
 }
 
 type CjImportApply = {
@@ -173,11 +218,16 @@ function CjProductImportPanel({ suppliers, onApply }: { suppliers: { id: string;
         }));
         const nextDetail = { ...original, variants: [...autoVariants, ...original.variants.slice(12)] };
         setDetail(nextDetail);
+        setArabicNames(Object.fromEntries(original.variants.map(variant => [variant.id, toArabicProductName(variant.name)])));
         setSelectedWarehouses(initialWarehouses);
         setShippingCosts(initialShippingCosts);
         setSelectedVariantIds(original.variants.map(variant => variant.id));
         setSelectedPreviewImage(original.images[0] ?? "");
-        setMessage("تم جلب تفاصيل المنتج والمخزون وتقديرات الشحن المتاحة تلقائيًا.");
+        if (original.images.length) {
+          const copied = await copyCjProductImages(original.images);
+          if (copied.ok && copied.urls) setImages(copied.urls);
+        }
+        setMessage("تم جلب تفاصيل المنتج والمخزون وتقديرات الشحن والصور المتاحة تلقائيًا.");
       }
     })(); });
   }
@@ -359,6 +409,10 @@ export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: 
       arabicNameField.value = toArabicProductName(product.name);
     }
     setValue("description_en", product.description);
+    const arabicDescriptionField = form.elements.namedItem("description_ar");
+    if (arabicDescriptionField instanceof HTMLTextAreaElement && !arabicDescriptionField.value.trim()) {
+      arabicDescriptionField.value = toArabicProductDescription(product.description);
+    }
     setValue("supplier_currency", "USD");
     setValue("supplier_cost", baseCost);
     setValue("stock_quantity", variants.length && variants.every(variant => variant.stockQuantity >= 0) ? String(variants.reduce((sum, variant) => sum + variant.stockQuantity, 0)) : "0");

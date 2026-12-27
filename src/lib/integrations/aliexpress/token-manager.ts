@@ -4,8 +4,8 @@ import { AliExpressIntegrationError } from "./errors";
 import type { AliExpressCredentials, AliExpressTokenResponse } from "./types";
 
 export async function refreshAliExpressToken(credentials: AliExpressCredentials): Promise<AliExpressCredentials> {
-  requireAliExpressCredentials();
-  const config = aliexpressConfig();
+  await requireAliExpressCredentials();
+  const config = await aliexpressConfig();
   if (!config.tokenUrl) throw new AliExpressIntegrationError("ALIEXPRESS_OAUTH_TOKEN_URL_MISSING");
   const url = new URL(config.tokenUrl);
   url.searchParams.set("grant_type", "refresh_token");

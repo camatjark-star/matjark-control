@@ -4,7 +4,7 @@ import { signAliExpressParams } from "./signature";
 import { AliExpressIntegrationError } from "./errors";
 
 export async function aliexpressRequest(methodName: string, accessToken: string, parameters: Record<string, string | number | boolean> = {}) {
-  const config = requireAliExpressCredentials();
+  const config = await requireAliExpressCredentials();
   if (!config.appKey || !config.appSecret) throw new AliExpressIntegrationError("ALIEXPRESS_CREDENTIALS_MISSING");
   if (!config.apiBaseUrl) throw new AliExpressIntegrationError("ALIEXPRESS_API_BASE_URL_MISSING");
   const params: Record<string, string> = {

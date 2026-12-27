@@ -5,24 +5,31 @@ import { AliExpressIntegrationError } from "./errors";
 export function hashOAuthValue(value: string) { return createHash("sha256").update(value).digest("hex"); }
 export function newOAuthState() { return randomBytes(32).toString("base64url"); }
 
-export function aliexpressConfig() {
-  const appKey = process.env.ALIEXPRESS_APP_KEY?.trim();
-  const appSecret = process.env.ALIEXPRESS_APP_SECRET?.trim();
-  const callbackUrl = process.env.ALIEXPRESS_CALLBACK_URL?.trim() || "https://control.matjark.store/api/integrations/aliexpress/callback";
-  const authorizeUrl = process.env.ALIEXPRESS_OAUTH_AUTHORIZE_URL?.trim();
-  const tokenUrl = process.env.ALIEXPRESS_OAUTH_TOKEN_URL?.trim();
-  const apiBaseUrl = process.env.ALIEXPRESS_API_BASE_URL?.trim();
+export async function aliexpressConfig() {
+  let stored = null;
+  try {
+    const { readAliExpressStoredCredentials } = await import("./vault");
+    stored = await readAliExpressStoredCredentials();
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("ALIEXPRESS_CREDENTIAL")) throw error;
+  }
+  const appKey = stored?.appKey || process.env.ALIEXPRESS_APP_KEY?.trim();
+  const appSecret = stored?.appSecret || process.env.ALIEXPRESS_APP_SECRET?.trim();
+  const callbackUrl = stored?.callbackUrl || process.env.ALIEXPRESS_CALLBACK_URL?.trim() || "https://control.matjark.store/api/integrations/aliexpress/callback";
+  const authorizeUrl = process.env.ALIEXPRESS_OAUTH_AUTHORIZE_URL?.trim() || "https://api-sg.aliexpress.com/oauth/authorize";
+  const tokenUrl = process.env.ALIEXPRESS_OAUTH_TOKEN_URL?.trim() || "https://api-sg.aliexpress.com/oauth/access_token";
+  const apiBaseUrl = process.env.ALIEXPRESS_API_BASE_URL?.trim() || "https://api-sg.aliexpress.com/sync";
   return { appKey, appSecret, callbackUrl, authorizeUrl, tokenUrl, apiBaseUrl };
 }
 
-export function requireAliExpressCredentials() {
-  const config = aliexpressConfig();
+export async function requireAliExpressCredentials() {
+  const config = await aliexpressConfig();
   if (!config.appKey || !config.appSecret) throw new AliExpressIntegrationError("ALIEXPRESS_CREDENTIALS_MISSING", "AliExpress API credentials are not configured.");
   return config;
 }
 
-export function authorizeUrl(state: string) {
-  const config = requireAliExpressCredentials();
+export async function authorizeUrl(state: string) {
+  const config = await requireAliExpressCredentials();
   if (!config.authorizeUrl) throw new AliExpressIntegrationError("ALIEXPRESS_OAUTH_AUTHORIZE_URL_MISSING");
   const url = new URL(config.authorizeUrl);
   url.searchParams.set("response_type", "code");
@@ -39,7 +46,7 @@ export function safeEqualHex(left: string, right: string) {
 }
 
 export async function exchangeAliExpressCode(code: string): Promise<AliExpressCredentials> {
-  const config = requireAliExpressCredentials();
+  const config = await requireAliExpressCredentials();
   if (!config.tokenUrl) throw new AliExpressIntegrationError("ALIEXPRESS_OAUTH_TOKEN_URL_MISSING");
   const url = new URL(config.tokenUrl);
   url.searchParams.set("grant_type", "authorization_code");

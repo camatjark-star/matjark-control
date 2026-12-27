@@ -38,8 +38,12 @@ export async function GET(request: Request) {
   }
   await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_start", outcome: "started", metadata: {} });
   let authorizationUrl: string;
-  try { authorizationUrl = authorizeUrl(state); }
-  catch { return NextResponse.redirect(new URL("/admin/dropshipping?integration=credentials-missing", request.url)); }
+  try { authorizationUrl = await authorizeUrl(state); }
+  catch (error) {
+    const code = error instanceof Error && /^[A-Z0-9_]{1,64}$/.test(error.message) ? error.message : "ALIEXPRESS_CREDENTIALS_MISSING";
+    console.error("matjark_aliexpress_oauth_start", JSON.stringify({ operation: "authorize_url", code }));
+    return NextResponse.redirect(new URL(`/admin/dropshipping?integration=credentials-missing&oauth_code=${encodeURIComponent(code)}`, request.url));
+  }
   const response = NextResponse.redirect(authorizationUrl);
   response.cookies.set("aliexpress_oauth_state", state, { httpOnly: true, secure: true, sameSite: "lax", path: "/api/integrations/aliexpress/callback", maxAge: 600 });
   response.cookies.set("aliexpress_oauth_nonce", nonce, { httpOnly: true, secure: true, sameSite: "lax", path: "/api/integrations/aliexpress/callback", maxAge: 600 });

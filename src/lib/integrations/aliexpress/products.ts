@@ -6,14 +6,12 @@ export function searchAliExpressProducts(accessToken: string, keywords: string, 
   requiredString(keywords, "keywords");
   positiveInteger(page, "page");
   positiveInteger(pageSize, "pageSize");
-  const methodName = process.env.ALIEXPRESS_PRODUCTS_SEARCH_METHOD?.trim();
-  if (!methodName) throw new Error("ALIEXPRESS_PRODUCTS_SEARCH_METHOD_MISSING");
+  const methodName = process.env.ALIEXPRESS_PRODUCTS_SEARCH_METHOD?.trim() || "aliexpress.ds.product.search";
   return aliexpressRequest(methodName, accessToken, { keywords, page, page_size: pageSize });
 }
 
 export function getAliExpressProduct(accessToken: string, productId: string) {
   requiredString(productId, "productId");
-  const methodName = process.env.ALIEXPRESS_PRODUCT_DETAIL_METHOD?.trim();
-  if (!methodName) throw new Error("ALIEXPRESS_PRODUCT_DETAIL_METHOD_MISSING");
+  const methodName = process.env.ALIEXPRESS_PRODUCT_DETAIL_METHOD?.trim() || "aliexpress.ds.product.get";
   return aliexpressRequest(methodName, accessToken, { product_id: productId });
 }
