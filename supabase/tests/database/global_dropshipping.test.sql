@@ -1,5 +1,5 @@
 begin;
-select plan(51);
+select plan(62);
 
 select ok(to_regclass('public.global_dropship_providers') is not null,'provider registry exists');
 select ok(to_regclass('public.global_provider_credentials') is not null,'encrypted provider credential store exists');
@@ -61,6 +61,18 @@ select ok(position('provider_capability_not_approved' in pg_get_functiondef('pub
 select has_column('public','product_variants_public','is_available','public options expose only their purchasable boolean state');
 select ok(not exists(select 1 from information_schema.columns where table_schema='public' and table_name='product_variants_public' and column_name='stock_quantity'),'the public options projection never exposes stock counts');
 select ok(has_table_privilege('anon','public.product_variants_public','select'),'the public-safe options projection is readable without supplier access');
+
+select ok(to_regclass('public.global_supplier_accounts') is not null,'AliExpress OAuth account records exist');
+select ok(to_regclass('public.global_supplier_oauth_states') is not null,'AliExpress OAuth states are stored server-only');
+select ok(to_regclass('public.global_supplier_integration_audit') is not null,'AliExpress integration audit records exist');
+select ok(to_regclass('public.global_supplier_webhooks') is not null,'supplier webhooks have idempotent storage');
+select ok(to_regclass('public.global_product_variants') is not null,'normalized global variants exist');
+select ok(to_regclass('public.global_product_images') is not null,'normalized global images exist');
+select ok(to_regclass('public.global_product_prices') is not null,'supplier and sale price snapshots exist');
+select ok(to_regclass('public.global_product_sync_logs') is not null,'supplier synchronization logs exist');
+select ok(to_regclass('public.global_fulfillment_items') is not null,'global fulfillment items exist');
+select ok(to_regclass('public.global_shipping_tracking') is not null,'international tracking records exist');
+select ok((select relrowsecurity from pg_class where oid='public.global_supplier_accounts'::regclass) and not has_table_privilege('authenticated','public.global_supplier_accounts','select'),'AliExpress OAuth ciphertext is server-only and not readable by authenticated clients');
 
 select ok((select count(*)=3 and bool_and(capabilities='{}'::jsonb) from public.global_dropship_providers),'provider APIs remain disabled until official capabilities are approved');
 select ok(exists(select 1 from pg_constraint where conrelid='public.orders'::regclass and conname='orders_fulfillment_delivery_mode_check'),'global fulfillment cannot be assigned to a local driver mode');

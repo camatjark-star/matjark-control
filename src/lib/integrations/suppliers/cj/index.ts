@@ -19,7 +19,7 @@ export const cjAdapter = {
     const auth = await ensureCjAccessToken(credentials);
     return { inventory: await getCjVariantInventory(auth.token, variantId), credentials: auth.credentials, tokenChanged: auth.changed };
   },
-  async shipping(credentials: CjStoredCredentials, input: { originCountry: string; destinationCountry: string; variantId: string; quantity: number }) {
+  async shipping(credentials: CjStoredCredentials, input: { originCountry: string; destinationCountry: string; variantId: string; warehouseId: string; quantity: number }) {
     const auth = await ensureCjAccessToken(credentials);
     return { methods: await calculateCjShipping(auth.token, input), credentials: auth.credentials, tokenChanged: auth.changed };
   },

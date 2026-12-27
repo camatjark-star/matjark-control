@@ -45,3 +45,12 @@ Alibaba.com and DSers remain pending provider approval. 1688 and Temu have regis
 ## Not verified in this workspace
 
 No real CJ credentials were supplied to the repository, no live API request was made from this workspace, and no isolated Supabase project was available for applying migrations or exercising RLS. The UI and adapter can be tested locally with fixtures; a live result must be recorded only after an administrator runs the connection test against CJ and the isolated database test suite passes.
+
+## Implemented scope and release boundaries
+
+- `0108_global_dropshipping_core.sql` is the pre-existing global catalog/order architecture. `0109_cj_provider_connection.sql` extends provider registration and connection-state RPCs. These scripts are not applied by the application.
+- CJ V2 server requests currently cover authentication/token refresh, bounded product search and product details, variant inventory, and the documented simple freight calculation. The UI asks for details on demand and submits products for administrator review; it does not publish them automatically.
+- CJ supplier orders, payment, provider tracking, webhook consumption, and scheduled catalogue/inventory synchronization are not implemented as live adapters. The existing administrator-reviewed manual fulfillment screen remains the purchase path. The background dispatcher records unsupported capabilities as blocked rather than reporting completion.
+- No AliExpress adapter or OAuth callback is implemented. The official Open Platform page currently surfaced for the dropshipping flow is explicitly labelled deprecated, so its old OAuth and API contract is not used to create a new connection.
+- The current shared global product architecture and RLS policies are retained. New status and credential RPCs require the existing active account plus `system.manage` (or super-admin); runtime RLS validation remains pending until an isolated local Supabase stack is available.
+- The customer storefront continues to read Matjark's published global catalogue and does not call CJ. International supplier fulfillment is separate from merchant assignment and local drivers.

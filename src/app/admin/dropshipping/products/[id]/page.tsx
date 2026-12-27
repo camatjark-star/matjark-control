@@ -58,7 +58,7 @@ export default async function GlobalProductReviewPage({ params }: { params: Prom
     ? localized(product.global_return_policy as Record<string, string>) : "تُطبق سياسة المنتج المعروضة عند الطلب.";
   const salePrice = Number(product.discount_price && product.discount_price > 0 ? product.discount_price : product.price);
 
-  return <section dir="rtl" className="mx-auto grid max-w-6xl gap-5">
+  return <section dir="rtl" className="mx-auto grid w-full min-w-0 max-w-6xl gap-5 pb-2">
     <header className="flex flex-wrap items-center justify-between gap-3"><div><Link href="/admin/dropshipping/products" className="inline-flex items-center gap-2 text-xs font-bold text-[var(--muted)]"><ArrowRight size={14}/>المنتجات العالمية</Link><h1 className="mt-2 text-2xl font-black">معاينة ومراجعة المنتج قبل النشر</h1><p className="mt-1 text-sm text-[var(--muted)]">معاينة إدارية للبيانات التي ستظهر للعميل، مع تفاصيل التكلفة والمصدر المحمية.</p></div><GlobalProductStatusForm productId={product.id} currentStatus={source.source_status}/></header>
     <article className="grid gap-5 rounded-3xl border border-[var(--line)] bg-white p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.85fr)]">
       <div className="grid content-start gap-3">

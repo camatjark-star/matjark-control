@@ -1,25 +1,8 @@
 import "server-only";
 import { cjRequest } from "./client";
+import { ensureCjAccessTokenCore, type CjAuthCredentials, type CjTokenResponse } from "./auth-core";
 
-export type CjStoredCredentials = {
-  apiKey: string;
-  accessToken?: string;
-  accessTokenExpiryDate?: string;
-  refreshToken?: string;
-  refreshTokenExpiryDate?: string;
-};
-
-type CjTokenResponse = {
-  accessToken?: string;
-  accessTokenExpiryDate?: string;
-  refreshToken?: string;
-  refreshTokenExpiryDate?: string;
-};
-
-function validDate(value: string | undefined) {
-  const date = value ? Date.parse(value) : NaN;
-  return Number.isFinite(date) ? date : 0;
-}
+export type CjStoredCredentials = CjAuthCredentials;
 
 async function getToken(credentials: CjStoredCredentials): Promise<CjStoredCredentials> {
   const data = await cjRequest<CjTokenResponse>("/authentication/getAccessToken", {
@@ -40,11 +23,15 @@ async function refreshToken(credentials: CjStoredCredentials): Promise<CjStoredC
   return { ...credentials, ...data };
 }
 
+const inFlightRefresh = new Map<string, Promise<Awaited<ReturnType<typeof ensureCjAccessTokenCore>>>>();
+
 export async function ensureCjAccessToken(credentials: CjStoredCredentials) {
-  if (!credentials.apiKey || credentials.apiKey.length > 200) throw new Error("CJ_API_KEY_INVALID");
-  if (credentials.accessToken && validDate(credentials.accessTokenExpiryDate) > Date.now() + 5 * 60_000) {
-    return { credentials, token: credentials.accessToken, changed: false };
-  }
-  const next = credentials.refreshToken ? await refreshToken(credentials) : await getToken(credentials);
-  return { credentials: next, token: next.accessToken!, changed: true };
+  const existing = inFlightRefresh.get(credentials.apiKey);
+  if (existing) return existing;
+  const operation = ensureCjAccessTokenCore(credentials, {
+    obtain: apiKey => getToken({ apiKey }),
+    refresh: refreshTokenValue => refreshToken({ ...credentials, refreshToken: refreshTokenValue }),
+  }).finally(() => inFlightRefresh.delete(credentials.apiKey));
+  inFlightRefresh.set(credentials.apiKey, operation);
+  return operation;
 }

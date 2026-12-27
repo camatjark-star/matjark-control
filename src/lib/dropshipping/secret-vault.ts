@@ -1,10 +1,9 @@
-import "server-only";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const CIPHER = "aes-256-gcm";
 
 function encryptionKey() {
-  const configured = process.env.DROPSHIPPING_ENCRYPTION_KEY?.trim();
+  const configured = (process.env.INTEGRATION_ENCRYPTION_KEY || process.env.DROPSHIPPING_ENCRYPTION_KEY)?.trim();
   if (!configured) throw new Error("DROPSHIPPING_ENCRYPTION_KEY_MISSING");
   const key = /^[0-9a-f]{64}$/i.test(configured)
     ? Buffer.from(configured, "hex")

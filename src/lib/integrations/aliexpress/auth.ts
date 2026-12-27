@@ -1,0 +1,67 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import type { AliExpressCredentials, AliExpressTokenResponse } from "./types";
+import { AliExpressIntegrationError } from "./errors";
+
+export function hashOAuthValue(value: string) { return createHash("sha256").update(value).digest("hex"); }
+export function newOAuthState() { return randomBytes(32).toString("base64url"); }
+
+export function aliexpressConfig() {
+  const appKey = process.env.ALIEXPRESS_APP_KEY?.trim();
+  const appSecret = process.env.ALIEXPRESS_APP_SECRET?.trim();
+  const callbackUrl = process.env.ALIEXPRESS_CALLBACK_URL?.trim() || "https://control.matjark.store/api/integrations/aliexpress/callback";
+  const authorizeUrl = process.env.ALIEXPRESS_OAUTH_AUTHORIZE_URL?.trim();
+  const tokenUrl = process.env.ALIEXPRESS_OAUTH_TOKEN_URL?.trim();
+  const apiBaseUrl = process.env.ALIEXPRESS_API_BASE_URL?.trim();
+  return { appKey, appSecret, callbackUrl, authorizeUrl, tokenUrl, apiBaseUrl };
+}
+
+export function requireAliExpressCredentials() {
+  const config = aliexpressConfig();
+  if (!config.appKey || !config.appSecret) throw new AliExpressIntegrationError("ALIEXPRESS_CREDENTIALS_MISSING", "AliExpress API credentials are not configured.");
+  return config;
+}
+
+export function authorizeUrl(state: string) {
+  const config = requireAliExpressCredentials();
+  if (!config.authorizeUrl) throw new AliExpressIntegrationError("ALIEXPRESS_OAUTH_AUTHORIZE_URL_MISSING");
+  const url = new URL(config.authorizeUrl);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", config.appKey!);
+  url.searchParams.set("redirect_uri", config.callbackUrl);
+  url.searchParams.set("state", state);
+  return url.toString();
+}
+
+export function safeEqualHex(left: string, right: string) {
+  const a = Buffer.from(left, "hex");
+  const b = Buffer.from(right, "hex");
+  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+}
+
+export async function exchangeAliExpressCode(code: string): Promise<AliExpressCredentials> {
+  const config = requireAliExpressCredentials();
+  if (!config.tokenUrl) throw new AliExpressIntegrationError("ALIEXPRESS_OAUTH_TOKEN_URL_MISSING");
+  const url = new URL(config.tokenUrl);
+  url.searchParams.set("grant_type", "authorization_code");
+  url.searchParams.set("code", code);
+  url.searchParams.set("client_id", config.appKey!);
+  url.searchParams.set("client_secret", config.appSecret!);
+  url.searchParams.set("redirect_uri", config.callbackUrl);
+  const response = await fetch(url, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
+  const raw = await response.text();
+  let data: AliExpressTokenResponse;
+  try { data = JSON.parse(raw) as AliExpressTokenResponse; } catch { throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID"); }
+  if (!response.ok || typeof data.access_token !== "string" || typeof data.refresh_token !== "string") {
+    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_EXCHANGE_FAILED", `AliExpress token exchange failed (${response.status}).`);
+  }
+  const now = Date.now();
+  const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 0;
+  const refreshExpiresIn = typeof data.refresh_expires_in === "number" ? data.refresh_expires_in : (typeof data.refresh_token_valid_time === "number" ? data.refresh_token_valid_time : 0);
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    accessTokenExpiresAt: new Date(now + expiresIn * 1000).toISOString(),
+    refreshTokenExpiresAt: new Date(now + refreshExpiresIn * 1000).toISOString(),
+    accountId: typeof data.account === "string" ? data.account : undefined,
+  };
+}

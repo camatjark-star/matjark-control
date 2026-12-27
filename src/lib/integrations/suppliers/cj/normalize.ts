@@ -14,6 +14,64 @@ export type CjProductImportDetail = {
   }>;
 };
 
+export type CjProductSearchItem = {
+  id: string;
+  name: string;
+  sku: string;
+  image: string | null;
+  price: string | null;
+  category: string | null;
+  deliveryDays: string | null;
+  salesCount: number | null;
+  discountPercent: number | null;
+  freeShipping: boolean | null;
+};
+
+export function normalizeCjProductSearch(data: unknown) {
+  if (!data || typeof data !== "object") return { products: [] as CjProductSearchItem[], total: 0 };
+  const root = data as Record<string, unknown>;
+  const candidates: unknown[] = [];
+  if (Array.isArray(root.content)) candidates.push(...root.content);
+  if (Array.isArray(root.productList)) candidates.push(...root.productList);
+  if (Array.isArray(root.list)) candidates.push(...root.list);
+  if (Array.isArray(root.records)) candidates.push(...root.records);
+  if (Array.isArray(data)) candidates.push(...data);
+
+  const rows = candidates.flatMap(candidate => {
+    if (!candidate || typeof candidate !== "object") return [];
+    if (Array.isArray(candidate)) return candidate;
+    const group = candidate as Record<string, unknown>;
+    if (Array.isArray(group.productList)) return group.productList;
+    if (Array.isArray(group.list)) return group.list;
+    if (Array.isArray(group.records)) return group.records;
+    return [group];
+  });
+
+  const products = rows.slice(0, 100).flatMap(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const row = item as Record<string, unknown>;
+    const id = String(row.id ?? row.pid ?? "").slice(0, 200);
+    const name = String(row.nameEn ?? row.productNameEn ?? row.productName ?? row.name ?? "").slice(0, 200);
+    if (!id || !name) return [];
+    const rawPrice = row.nowPrice ?? row.discountPrice ?? row.sellPrice;
+    const price = rawPrice == null ? null : String(rawPrice).slice(0, 40);
+    return [{
+      id,
+      name,
+      sku: String(row.sku ?? row.spu ?? row.productSku ?? "").slice(0, 200),
+      image: String(row.bigImage ?? row.productImage ?? "").slice(0, 1000) || null,
+      price,
+      category: String(row.threeCategoryName ?? row.categoryName ?? "").slice(0, 200) || null,
+      deliveryDays: String(row.deliveryCycle ?? "").slice(0, 40) || null,
+      salesCount: Number(row.salesCount ?? row.salesVolume ?? row.soldCount ?? row.saleCount) > 0 ? Number(row.salesCount ?? row.salesVolume ?? row.soldCount ?? row.saleCount) : null,
+      discountPercent: Number(row.discountPercent ?? row.discount) >= 0 ? Number(row.discountPercent ?? row.discount) : null,
+      freeShipping: typeof (row.freeShipping ?? row.isFreeShipping) === "boolean" ? Boolean(row.freeShipping ?? row.isFreeShipping) : null,
+    }];
+  });
+  const totalRecords = Number(root.totalRecords);
+  return { products: products.slice(0, 100), total: Number.isFinite(totalRecords) && totalRecords > 0 ? totalRecords : products.length };
+}
+
 type CjProductDetailInput = {
   pid?: unknown;
   productNameEn?: unknown;

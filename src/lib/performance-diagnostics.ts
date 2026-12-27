@@ -146,7 +146,7 @@ export function logServerPerformance(event: string, details: Record<string, unkn
 }
 
 export function isPerformanceDiagnosticsEnabled() {
-  return process.env.NODE_ENV === "development" || process.env.MATJARK_PERF_DIAGNOSTICS === "1";
+  return process.env.MATJARK_PERF_DIAGNOSTICS === "1";
 }
 
 /** Route-scoped timing with no request payloads or identity data; available in local development. */

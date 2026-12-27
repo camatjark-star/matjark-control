@@ -5,6 +5,10 @@ import { requireAdminPermission } from "@/lib/auth";
 import { calculateGlobalSellingPrice, type GlobalPriceRule } from "@/lib/dropshipping/pricing";
 import { encryptProviderSecret } from "@/lib/dropshipping/secret-vault";
 import { verifyCjShippingQuote } from "@/lib/integrations/suppliers/cj/shipping-quote-proof";
+import { ensureCjAccessToken } from "@/lib/integrations/suppliers/cj/auth";
+import { getCjProduct } from "@/lib/integrations/suppliers/cj/products";
+import { persistCjCredentials, readCjCredentials } from "@/lib/integrations/suppliers/cj/vault";
+import { validateProviderCredentials } from "@/lib/dropshipping/provider-credentials";
 
 function text(form: FormData, key: string, max = 500) {
   return String(form.get(key) ?? "").trim().slice(0, max);
@@ -46,25 +50,31 @@ export async function saveGlobalPriceRule(form: FormData) {
 }
 
 export async function saveGlobalProviderCredentials(form: FormData) {
+  const startedAt = Date.now();
   const { db } = await requireAdminPermission("system.manage", "/admin/dropshipping");
   const provider = text(form, "provider_id", 20);
-  if (!["cj", "alibaba", "dsers"].includes(provider)) return { ok: false, message: "بيانات الربط غير متاحة لهذا الموفر." };
+  if (!["cj", "alibaba", "dsers", "1688", "temu"].includes(provider)) return { ok: false, message: "بيانات الربط غير متاحة لهذا الموفر." };
   let parsed: unknown;
   if (provider === "cj") {
-    const apiKey = text(form, "cj_api_key", 200);
-    if (apiKey.length < 8) return { ok: false, message: "أدخل مفتاح CJ API صالحًا." };
+    const apiKeyValue = form.get("cj_api_key");
+    const apiKey = typeof apiKeyValue === "string" ? apiKeyValue : "";
+    if (apiKey.length < 8 || apiKey.length > 200) return { ok: false, message: "أدخل مفتاح CJ API صالحًا." };
     parsed = { apiKey };
   } else {
     const raw = text(form, "credentials_json", 8000);
     try { parsed = JSON.parse(raw); } catch { return { ok: false, message: "أدخل بيانات الربط بصيغة JSON صحيحة." }; }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Object.keys(parsed).length) return { ok: false, message: "بيانات الربط يجب أن تكون كائن JSON غير فارغ." };
+    if (!validateProviderCredentials(provider as "alibaba" | "dsers" | "1688" | "temu", parsed)) return { ok: false, message: "بيانات الاعتماد ناقصة وفق حقول هذه المنصة." };
   }
   const normalizedRaw = JSON.stringify(parsed);
   try {
     const ciphertext = encryptProviderSecret(normalizedRaw)?.toString("base64");
     if (!ciphertext) return { ok: false, message: "تعذر تشفير بيانات الربط." };
     const { error } = await db.rpc("save_global_provider_credential", { p_provider_id: provider, p_ciphertext: ciphertext });
-    if (error) return { ok: false, message: "تعذر حفظ بيانات الربط المشفرة. تحقق من صلاحيات النظام ومفتاح التشفير الخادمي." };
+    if (error) {
+      console.error("matjark_provider_credentials_save", JSON.stringify({ operation: "save_credentials", provider, durationMs: Date.now() - startedAt, dbCode: error.code ?? null }));
+      return { ok: false, message: "تعذر حفظ بيانات الربط المشفرة. تحقق من صلاحيات النظام ومفتاح التشفير الخادمي." };
+    }
+    console.info("matjark_provider_credentials_save", JSON.stringify({ operation: "save_credentials", provider, durationMs: Date.now() - startedAt, result: "success" }));
     revalidatePath("/admin/dropshipping");
     return { ok: true, message: provider === "cj" ? "حُفظ مفتاح CJ مشفرًا. اضغط اختبار الاتصال للتحقق الفعلي من صلاحيات الحساب." : "حُفظت بيانات الربط مشفرة. الاتصال لم يُختبر بعد." };
   } catch (error) {
@@ -85,12 +95,32 @@ export async function createGlobalSupplier(form: FormData) {
   if (!["aliexpress", "cj", "alibaba", "dsers", "1688", "temu"].includes(providerId) || name.length < 2 || (country && !/^[A-Z]{2}$/.test(country))) {
     return { ok: false, message: "بيانات المورد غير صالحة." };
   }
-  if (publicUrl && !/^https:\/\//i.test(publicUrl)) return { ok: false, message: "رابط المورد يجب أن يبدأ بـ HTTPS." };
+  if (publicUrl) {
+    try {
+      const parsedUrl = new URL(publicUrl);
+      if (parsedUrl.protocol !== "https:" || parsedUrl.username || parsedUrl.password || parsedUrl.hostname.length === 0) {
+        return { ok: false, message: "رابط المورد يجب أن يكون HTTPS صالحًا بدون اسم مستخدم أو كلمة مرور." };
+      }
+    } catch {
+      return { ok: false, message: "رابط المورد غير صالح." };
+    }
+  }
   const { error } = await db.rpc("create_global_dropship_supplier", {
     p_provider_id: providerId, p_display_name: name, p_external_supplier_id: externalId || null,
     p_source_country: country || null, p_public_profile_url: publicUrl || null,
   });
-  if (error) return { ok: false, message: error.code === "23505" ? "معرّف المورد موجود مسبقًا لهذه المنصة." : "تعذر إضافة المورد. تحقق من صلاحياتك والبيانات." };
+  if (error) {
+    console.error("matjark_global_supplier_create", JSON.stringify({
+      operation: "create_supplier",
+      provider: providerId,
+      dbCode: error.code ?? null,
+    }));
+    if (error.code === "23505") return { ok: false, message: "معرّف المورد موجود مسبقًا لهذه المنصة." };
+    if (error.code === "42501") return { ok: false, message: "صلاحية إدارة الكتالوج غير متاحة لهذا الحساب." };
+    if (error.code === "22023") return { ok: false, message: "بيانات المورد غير صالحة أو Migration 0109 غير مطبقة لهذه المنصة." };
+    if (error.code === "2201B") return { ok: false, message: "تعذر التحقق من رابط المورد بسبب خطأ قاعدة البيانات. Migration 0113 مطلوبة." };
+    return { ok: false, message: `تعذر إضافة المورد. رمز قاعدة البيانات: ${error.code ?? "غير معروف"}.` };
+  }
   revalidatePath("/admin/dropshipping");
   revalidatePath("/admin/dropshipping/products/new");
   return { ok: true, message: "أضيف المورد إلى سجل المنصة." };
@@ -172,18 +202,41 @@ export async function createGlobalProduct(form: FormData) {
     const sourceProduct = sourcePayload.product && typeof sourcePayload.product === "object" && !Array.isArray(sourcePayload.product)
       ? sourcePayload.product as Record<string, unknown> : null;
     const isCjApiImport = providerId === "cj" && sourcePayload.provider === "cj" && sourcePayload.import_method === "cj_api";
+    if (providerId === "cj" && !isCjApiImport) throw new Error("CJ_API_IMPORT_REQUIRED");
+    if (isCjApiImport && currency !== "USD") throw new Error("INVALID_CJ_CURRENCY");
     if (isCjApiImport && String(sourceProduct?.pid ?? "") !== externalProductId) throw new Error("INVALID_CJ_SOURCE_PRODUCT");
+    let verifiedCjVariants: Map<string, NonNullable<Awaited<ReturnType<typeof getCjProduct>>["variants"]>[number]> | null = null;
+    if (isCjApiImport) {
+      const stored = await readCjCredentials();
+      if (!stored) throw new Error("CJ_CREDENTIALS_MISSING");
+      const auth = await ensureCjAccessToken(stored);
+      const verifiedProduct = await getCjProduct(auth.token, externalProductId);
+      if (auth.changed) await persistCjCredentials(auth.credentials);
+      if (String(verifiedProduct.pid ?? "") !== externalProductId || !Array.isArray(verifiedProduct.variants) || !verifiedProduct.variants.length) throw new Error("CJ_SOURCE_PRODUCT_CHANGED");
+      verifiedCjVariants = new Map(verifiedProduct.variants.flatMap(variant => variant.vid ? [[String(variant.vid), variant] as const] : []));
+      if (!verifiedCjVariants.size) throw new Error("CJ_SOURCE_VARIANTS_MISSING");
+      originalPayload = { provider: "cj", import_method: "cj_api", product: verifiedProduct };
+    }
     const variantsRaw = text(form, "variants_json", 16000);
     let variants: Array<Record<string, unknown>> = [];
     if (variantsRaw) {
       const parsed: unknown = JSON.parse(variantsRaw);
       if (!Array.isArray(parsed) || parsed.length > 100) throw new Error("INVALID_VARIANTS");
+      if (isCjApiImport && parsed.length === 0) throw new Error("INVALID_VARIANTS");
+      const sourceVariantIds = new Set<string>();
       variants = parsed.map((entry, index) => {
         if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("INVALID_VARIANTS");
         const row = entry as Record<string, unknown>;
         const variantName = String(row.nameAr ?? row.name_ar ?? "").trim().slice(0, 120);
         if (!variantName) throw new Error("INVALID_VARIANTS");
-        const variantCost = String(row.supplierCost ?? row.supplier_cost ?? supplierCost);
+        const sourceVariantId = String(row.sourceVariantId ?? row.source_variant_id ?? "").trim().slice(0, 200);
+        if (isCjApiImport && (!sourceVariantId || sourceVariantIds.has(sourceVariantId))) throw new Error("INVALID_CJ_SOURCE_VARIANT");
+        if (sourceVariantId) sourceVariantIds.add(sourceVariantId);
+        const providerVariant = verifiedCjVariants?.get(sourceVariantId);
+        if (isCjApiImport && (!providerVariant || (providerVariant.pid && String(providerVariant.pid) !== externalProductId))) throw new Error("INVALID_CJ_SOURCE_VARIANT");
+        const variantCost = isCjApiImport
+          ? decimal(String(providerVariant?.variantSellPrice ?? ""), "CJ_VARIANT_COST")
+          : String(row.supplierCost ?? row.supplier_cost ?? supplierCost);
         const variantShipping = String(row.shippingCost ?? row.shipping_cost ?? internationalShipping);
         const variantFx = String(row.fxRate ?? row.fx_rate ?? fxRate);
         const variantFees = String(row.knownFees ?? row.known_fees ?? knownFees);
@@ -193,23 +246,23 @@ export async function createGlobalProduct(form: FormData) {
           ? { ...ruleModel, percentage: variantMargin, fixedProfitEgp: "0", minimumProfitEgp: "0", manualSellingPriceEgp: null }
           : ruleModel;
         const result = calculateGlobalSellingPrice({ supplierProductCost: variantCost, internationalShipping: variantShipping, exchangeRateToEgp: variantFx, otherCostsEgp: variantFees }, variantRule);
-        const variantStock = Number(row.stockQuantity ?? row.stock_quantity ?? stock);
-        if (!Number.isInteger(variantStock) || variantStock < 0) throw new Error("INVALID_VARIANTS");
-        const sourceVariantId = String(row.sourceVariantId ?? row.source_variant_id ?? "").trim().slice(0, 200);
+        const submittedStock = Number(row.stockQuantity ?? row.stock_quantity ?? stock);
+        if (!Number.isInteger(submittedStock) || submittedStock < 0) throw new Error("INVALID_VARIANTS");
         const quoteProof = row.shippingQuoteProof;
         const quoteRecord = quoteProof && typeof quoteProof === "object" && !Array.isArray(quoteProof) ? quoteProof as Record<string, unknown> : null;
         const sourceWarehouseId = String(row.sourceWarehouseId ?? row.source_warehouse_id ?? "").trim().slice(0, 40);
         const sourceWarehouseCountry = String(row.sourceWarehouseCountry ?? row.source_warehouse_country ?? "").trim().toUpperCase();
-        const quoteVerified = isCjApiImport && variantStock > 0
-          ? verifyCjShippingQuote(quoteProof, { variantId: sourceVariantId, costUsd: variantShipping })
+        const quoteVerified = isCjApiImport && quoteProof !== null && quoteProof !== undefined
+          ? verifyCjShippingQuote(quoteProof, { variantId: sourceVariantId, warehouseId: sourceWarehouseId, costUsd: variantShipping })
           : false;
-        if (isCjApiImport && variantStock > 0 && (!quoteVerified || !sourceWarehouseId || quoteRecord?.originCountry !== sourceWarehouseCountry)) throw new Error("INVALID_CJ_SHIPPING_QUOTE");
+        const variantStock = isCjApiImport ? (quoteVerified ? Number(quoteRecord?.stockQuantity) : 0) : submittedStock;
+        if (isCjApiImport && submittedStock > 0 && (!quoteVerified || !sourceWarehouseId || quoteRecord?.originCountry !== sourceWarehouseCountry || quoteRecord?.warehouseName == null)) throw new Error("INVALID_CJ_SHIPPING_QUOTE");
         return {
           name: { ar: variantName, en: String(row.nameEn ?? row.name_en ?? variantName).trim().slice(0, 120) },
           source_variant_id: sourceVariantId || null,
           source_warehouse_id: sourceWarehouseId || null,
           source_warehouse_country: sourceWarehouseCountry || null,
-          sku: String(row.sku ?? "").trim().slice(0, 80) || null,
+          sku: String(providerVariant?.variantSku ?? row.sku ?? "").trim().slice(0, 80) || null,
           sale_price: result.sellingPriceEgp, stock_quantity: variantStock, is_available: row.isAvailable !== false,
           source_cost_snapshot: {
             supplier_cost: variantCost, shipping: variantShipping, fx_rate: variantFx, known_fees: variantFees,
@@ -219,7 +272,7 @@ export async function createGlobalProduct(form: FormData) {
             shipping_quote_origin: quoteVerified ? String(quoteRecord?.originCountry ?? "") : null,
             warehouse_id: sourceWarehouseId || null,
             warehouse_country: sourceWarehouseCountry || null,
-            warehouse_name: String(row.sourceWarehouseName ?? row.source_warehouse_name ?? "").trim().slice(0, 100) || null,
+            warehouse_name: quoteVerified ? String(quoteRecord?.warehouseName ?? "").trim().slice(0, 100) || null : null,
           },
         };
       });
@@ -249,11 +302,21 @@ export async function createGlobalProduct(form: FormData) {
     revalidatePath("/admin/dropshipping"); revalidatePath("/admin/dropshipping/products");
     return { ok: true, message: `حُفظ المنتج ${String(productId)} للمراجعة. لم يُنشر للعميل بعد.` };
   } catch (error) {
-    return { ok: false, message: error instanceof Error && error.message === "INVALID_LOSS_APPROVAL"
+    const code = error instanceof Error ? error.message : "";
+    const message = code === "INVALID_LOSS_APPROVAL"
       ? "أدخل سببًا واضحًا لا يقل عن خمسة أحرف قبل اعتماد سعر دون التكلفة."
-      : error instanceof Error && error.message.startsWith("INVALID_")
-        ? "تحقق من الاسم والأرقام والصور وJSON للمتغيرات والمصدر."
-        : "تعذر تحليل بيانات المنتج أو حساب سعره." };
+      : code === "CJ_API_IMPORT_REQUIRED"
+        ? "يجب جلب منتج CJ من البحث الرسمي داخل مركز الاستيراد قبل حفظه."
+        : code === "INVALID_CJ_SHIPPING_QUOTE"
+          ? "انتهى عرض الشحن أو لم يطابق الخيار والمستودع المختارين. حدّث المخزون واطلب تقديرًا جديدًا."
+          : code.startsWith("CJ_API_") || code.startsWith("CJ_")
+            ? "تعذر إعادة التحقق من المنتج لدى CJ. تحقق من الاتصال والصلاحيات ثم أعد جلب تفاصيل المنتج."
+            : code.startsWith("INVALID_CJ_")
+              ? "بيانات المنتج أو الخيارات لا تطابق ما أعادته CJ. أعد جلب تفاصيل المنتج بدل تعديل JSON يدويًا."
+              : code.startsWith("INVALID_")
+                ? "تحقق من الاسم والأرقام والصور وJSON للمتغيرات والمصدر."
+                : "تعذر حفظ المنتج. راجع بيانات المورد والاتصال ثم أعد المحاولة.";
+    return { ok: false, message };
   }
 }
 
@@ -277,6 +340,42 @@ export async function reviewGlobalPurchase(form: FormData) {
   if (error) return { ok: false, message: error.message.includes("Supplier purchase has already") ? "تم اعتماد شراء المورد أو بدؤه. استخدم مسار الإرجاع والتسوية بدل إلغاء الطلب." : "تعذر تحديث قرار الشراء؛ قد تكون حالة الطلب أو التوريد تغيرت." };
   revalidatePath("/admin/dropshipping/orders"); revalidatePath("/orders");
   return { ok: true, message: approve ? "اعتمد الشراء اليدوي. لم يتم إرسال طلب شراء للمورد تلقائيًا." : "أُلغي طلب التوريد وأعيد المخزون. إذا كان العميل قد دفع، سجّل الاسترداد من لوحة المدفوعات." };
+}
+
+export async function recordManualGlobalPurchase(form: FormData) {
+  const { db } = await requireAdminPermission("orders.manage", "/admin/dropshipping/orders");
+  const fulfillmentId = text(form, "fulfillment_id", 40);
+  const externalReference = text(form, "external_purchase_reference", 180);
+  const amount = text(form, "actual_cost", 40);
+  const currency = text(form, "currency", 3).toUpperCase();
+  const purchasedAt = text(form, "purchased_at", 40);
+  const documentPath = text(form, "document_path", 500);
+  const trackingUrl = text(form, "tracking_url", 1500);
+  if (!/^[0-9a-f-]{36}$/i.test(fulfillmentId) || !externalReference || !purchasedAt) return { ok: false, message: "بيانات الشراء اليدوي غير مكتملة." };
+  try {
+    decimal(amount, "ACTUAL_COST");
+    if (!/^[A-Z]{3}$/.test(currency) || !Number.isFinite(Date.parse(purchasedAt)) || (trackingUrl && !/^https:\/\//i.test(trackingUrl))) throw new Error("INVALID_MANUAL_PURCHASE");
+    const { error } = await db.rpc("record_manual_global_purchase", {
+      p_fulfillment_id: fulfillmentId,
+      p_external_purchase_reference: externalReference,
+      p_actual_cost: amount,
+      p_currency: currency,
+      p_purchased_at: new Date(purchasedAt).toISOString(),
+      p_document_path: documentPath || null,
+      p_note: text(form, "note", 1000),
+      p_tracking_number: text(form, "tracking_number", 180),
+      p_tracking_url: trackingUrl,
+      p_carrier_name: text(form, "carrier_name", 120),
+      p_origin_country: text(form, "origin_country", 2).toUpperCase(),
+      p_destination_country: text(form, "destination_country", 2).toUpperCase(),
+      p_estimated_delivery_at: text(form, "estimated_delivery_at", 40) ? new Date(text(form, "estimated_delivery_at", 40)).toISOString() : null,
+    });
+    if (error) return { ok: false, message: "تعذر تسجيل الشراء اليدوي؛ تحقق من حالة التوريد والبيانات." };
+    revalidatePath("/admin/dropshipping/orders");
+    return { ok: true, message: "سُجل الشراء اليدوي وتم إنشاء سجل الشحنة الدولية." };
+  } catch {
+    return { ok: false, message: "تحقق من التكلفة والتاريخ والعملة ورابط التتبع." };
+  }
 }
 
 export async function updateGlobalTracking(form: FormData) {

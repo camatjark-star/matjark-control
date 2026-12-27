@@ -1,16 +1,15 @@
 import "server-only";
 import { cjRequest } from "./client";
+import { normalizeCjProductSearch } from "./normalize";
 
 export type CjProductSummary = {
-  pid?: string;
-  productNameEn?: string;
-  productName?: string;
-  productSku?: string;
-  productImage?: string;
+  id?: string;
+  nameEn?: string;
+  sku?: string;
   bigImage?: string;
   sellPrice?: string | number;
   categoryId?: string;
-  categoryName?: string;
+  threeCategoryName?: string;
   deliveryCycle?: string;
   [key: string]: unknown;
 };
@@ -32,11 +31,12 @@ export type CjProductDetail = CjProductSummary & {
 };
 
 export async function searchCjProducts(token: string, keyword: string, page = 1) {
-  const data = await cjRequest<{ list?: CjProductSummary[]; total?: number; page?: number; size?: number }>("/product/listV2", {
+  const data = await cjRequest<unknown>("/product/listV2", {
     token,
-    query: { page, size: 20, keyWord: keyword, features: JSON.stringify(["enable_description"]) },
+    query: { page, size: 20, keyWord: keyword, features: JSON.stringify(["enable_description", "enable_category"]) },
   });
-  return { products: Array.isArray(data?.list) ? data.list.slice(0, 20) : [], total: Number(data?.total) || 0 };
+  const normalized = normalizeCjProductSearch(data);
+  return { ...normalized, products: normalized.products.slice(0, 20) };
 }
 
 export async function getCjProduct(token: string, pid: string) {
@@ -55,15 +55,17 @@ export async function getCjVariantInventory(token: string, variantId: string) {
   });
 }
 
-export async function calculateCjShipping(token: string, input: { originCountry: string; destinationCountry: string; variantId: string; quantity: number }) {
+export async function calculateCjShipping(token: string, input: { originCountry: string; destinationCountry: string; variantId: string; warehouseId: string; quantity: number }) {
   if (!/^[A-Z]{2}$/.test(input.originCountry) || !/^[A-Z]{2}$/.test(input.destinationCountry)
-    || !input.variantId || input.variantId.length > 200 || !Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 100) {
+    || !input.variantId || input.variantId.length > 200 || !input.warehouseId || input.warehouseId.length > 40
+    || !Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 100) {
     throw new Error("CJ_SHIPPING_INPUT_INVALID");
   }
   return cjRequest<Array<{ logisticName?: string; logisticPrice?: number | string; logisticAging?: string; totalPostageFee?: number | string }>>("/logistic/freightCalculate", {
     method: "POST", token, body: {
       startCountryCode: input.originCountry,
       endCountryCode: input.destinationCountry,
+      storageIdList: [input.warehouseId],
       products: [{ quantity: input.quantity, vid: input.variantId }],
     },
   });

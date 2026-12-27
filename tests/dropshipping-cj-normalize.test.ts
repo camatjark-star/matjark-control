@@ -1,6 +1,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeCjProductDetail } from "../src/lib/integrations/suppliers/cj/normalize";
+import { normalizeCjProductDetail, normalizeCjProductSearch } from "../src/lib/integrations/suppliers/cj/normalize";
+
+test("CJ Product List V2 normalizes its documented content.productList shape", () => {
+  const result = normalizeCjProductSearch({
+    pageSize: 20,
+    pageNumber: 1,
+    totalRecords: 8,
+    content: [{
+      productList: [{
+        id: "cj-pid-1",
+        nameEn: "Desk lamp",
+        sku: "CJ-SKU-1",
+        bigImage: "https://cf.cjdropshipping.com/lamp.jpg",
+        nowPrice: "5.25",
+        sellPrice: "6.00",
+        threeCategoryName: "Lighting",
+        deliveryCycle: "3-5",
+      }],
+    }],
+  });
+
+  assert.equal(result.total, 8);
+  assert.deepEqual(result.products, [{
+    id: "cj-pid-1", name: "Desk lamp", sku: "CJ-SKU-1", image: "https://cf.cjdropshipping.com/lamp.jpg",
+    price: "5.25", category: "Lighting", deliveryDays: "3-5",
+    salesCount: null, discountPercent: null, freeShipping: null,
+  }]);
+});
+
+test("CJ Product List V2 normalization supports direct content rows", () => {
+  const result = normalizeCjProductSearch({
+    totalRecords: 1,
+    content: [{ id: "cj-pid-direct", nameEn: "Phone case", sku: "SKU-DIRECT", nowPrice: 3.5 }],
+  });
+  assert.equal(result.total, 1);
+  assert.equal(result.products[0]?.id, "cj-pid-direct");
+  assert.equal(result.products[0]?.name, "Phone case");
+  assert.equal(result.products[0]?.price, "3.5");
+});
+
+test("CJ Product List V2 normalization tolerates an empty or malformed response", () => {
+  assert.deepEqual(normalizeCjProductSearch(null), { products: [], total: 0 });
+  assert.deepEqual(normalizeCjProductSearch({ content: [{ productList: [{ nameEn: "missing id" }] }] }), { products: [], total: 0 });
+});
 
 test("CJ product detail normalization keeps provider IDs and verified variant stock", () => {
   const product = normalizeCjProductDetail({

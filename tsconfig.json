@@ -33,7 +33,9 @@
     ".next/types/**/*.ts",
     "**/*.ts",
     "**/*.tsx",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    ".next-global-dropshipping-validation-20261227/types/**/*.ts",
+    ".next-global-dropshipping-validation-20261227/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

@@ -16,6 +16,6 @@ export function signCjShippingQuote(input: Omit<CjShippingQuoteProof, "signature
   return signCjShippingQuoteCore(proofKey(), proof);
 }
 
-export function verifyCjShippingQuote(value: unknown, expected: { variantId: string; costUsd: string }) {
+export function verifyCjShippingQuote(value: unknown, expected: { variantId: string; warehouseId: string; costUsd: string }) {
   return verifyCjShippingQuoteCore(proofKey(), value, expected, Date.now(), VALID_FOR_MS);
 }

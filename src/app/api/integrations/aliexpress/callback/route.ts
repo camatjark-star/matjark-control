@@ -1,0 +1,78 @@
+import { NextRequest, NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { encryptProviderSecret } from "@/lib/dropshipping/secret-vault";
+import { exchangeAliExpressCode, hashOAuthValue, safeEqualHex } from "@/lib/integrations/aliexpress/auth";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function GET(request: NextRequest) {
+  const url = new URL(request.url);
+  const code = url.searchParams.get("code")?.trim();
+  const state = url.searchParams.get("state")?.trim();
+  const oauthError = url.searchParams.get("error")?.trim();
+  const redirect = (result: string) => NextResponse.redirect(new URL(`/admin/dropshipping?integration=${result}`, request.url));
+  if (!state || !code) return redirect(oauthError ? "provider-denied" : "invalid-request");
+  const cookieState = request.cookies.get("aliexpress_oauth_state")?.value;
+  const cookieNonce = request.cookies.get("aliexpress_oauth_nonce")?.value;
+  if (!cookieState || !cookieNonce || !safeEqualHex(hashOAuthValue(state), hashOAuthValue(cookieState))) return redirect("state-mismatch");
+
+  const db = await createClient();
+  const { data: { user } } = await db.auth.getUser();
+  if (!user) return redirect("session-required");
+  const { data: profile } = await db.from("profiles").select("role,is_active").eq("id", user.id).maybeSingle();
+  if (!profile?.is_active || !["admin", "super_admin"].includes(profile.role)) return redirect("session-denied");
+  if (profile.role !== "super_admin") {
+    const { data: allowed } = await db.rpc("has_staff_permission", { p_permission: "catalog.manage" });
+    if (allowed !== true) return redirect("session-denied");
+  }
+  const admin = createAdminClient();
+  if (!admin) return redirect("service-unavailable");
+  const stateHash = hashOAuthValue(state);
+  const { data: pending } = await admin.from("global_supplier_oauth_states")
+    .select("id,initiated_by,nonce_hash,expires_at,consumed_at")
+    .eq("provider_id", "aliexpress").eq("state_hash", stateHash).maybeSingle();
+  if (!pending || pending.initiated_by !== user.id || pending.consumed_at || !safeEqualHex(pending.nonce_hash, hashOAuthValue(cookieNonce)) || new Date(pending.expires_at).getTime() < Date.now()) {
+    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "failure", metadata: { reason: "state_invalid" } });
+    return redirect("state-invalid");
+  }
+  const { error: consumeError } = await admin.from("global_supplier_oauth_states").update({ consumed_at: new Date().toISOString() }).eq("id", pending.id).is("consumed_at", null);
+  if (consumeError) return redirect("state-consume-error");
+
+  try {
+    const credentials = await exchangeAliExpressCode(code);
+    const encrypted = encryptProviderSecret(JSON.stringify(credentials));
+    if (!encrypted) throw new Error("credential encryption failed");
+    const accountPayload = {
+      provider_id: "aliexpress",
+      external_account_id: credentials.accountId || null,
+      account_label: credentials.accountId ? `AliExpress · ${credentials.accountId}` : "AliExpress",
+      ciphertext: `\\x${encrypted.toString("hex")}`,
+      key_version: "v1",
+      status: "connected",
+      expires_at: credentials.accessTokenExpiresAt,
+      refresh_expires_at: credentials.refreshTokenExpiresAt,
+      metadata: {},
+      deleted_at: null,
+      created_by: user.id,
+      updated_by: user.id,
+      updated_at: new Date().toISOString(),
+    };
+    const { data: existingAccount } = await admin.from("global_supplier_accounts").select("id").eq("provider_id", "aliexpress").is("deleted_at", null).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+    const accountResult = existingAccount
+      ? await admin.from("global_supplier_accounts").update(accountPayload).eq("id", existingAccount.id)
+      : await admin.from("global_supplier_accounts").insert(accountPayload);
+    const accountError = accountResult.error;
+    if (accountError) throw accountError;
+    await admin.from("global_dropship_providers").update({ integration_status: "connected", public_status_message: "تم إكمال تفويض OAuth؛ يلزم اختبار API رسمي قبل إعلان أي استيراد جاهز.", last_verified_at: new Date().toISOString(), last_error_code: null }).eq("id", "aliexpress");
+    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "success", metadata: {} });
+    const response = redirect("connected");
+    response.cookies.delete("aliexpress_oauth_state");
+    response.cookies.delete("aliexpress_oauth_nonce");
+    return response;
+  } catch (error) {
+    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "failure", metadata: { code: error instanceof Error ? error.message : "unknown" } });
+    return redirect("token-exchange-failed");
+  }
+}
