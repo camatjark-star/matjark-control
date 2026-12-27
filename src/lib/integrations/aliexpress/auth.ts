@@ -17,7 +17,7 @@ export async function aliexpressConfig() {
   const appSecret = stored?.appSecret || process.env.ALIEXPRESS_APP_SECRET?.trim();
   const callbackUrl = stored?.callbackUrl || process.env.ALIEXPRESS_CALLBACK_URL?.trim() || "https://control.matjark.store/api/integrations/aliexpress/callback";
   const authorizeUrl = process.env.ALIEXPRESS_OAUTH_AUTHORIZE_URL?.trim() || "https://api-sg.aliexpress.com/oauth/authorize";
-  const tokenUrl = process.env.ALIEXPRESS_OAUTH_TOKEN_URL?.trim() || "https://api-sg.aliexpress.com/oauth/access_token";
+  const tokenUrl = process.env.ALIEXPRESS_OAUTH_TOKEN_URL?.trim() || "https://oauth.aliexpress.com/token";
   const apiBaseUrl = process.env.ALIEXPRESS_API_BASE_URL?.trim() || "https://api-sg.aliexpress.com/sync";
   return { appKey, appSecret, callbackUrl, authorizeUrl, tokenUrl, apiBaseUrl };
 }
@@ -56,16 +56,16 @@ export async function exchangeAliExpressCode(code: string): Promise<AliExpressCr
     client_secret: config.appSecret!,
     redirect_uri: config.callbackUrl,
   });
-  const getUrl = new URL(config.tokenUrl);
-  for (const [key, value] of form) getUrl.searchParams.set(key, value);
-  let response = await fetch(getUrl, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
+  let response = await fetch(url, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+    body: form.toString(),
+    cache: "no-store",
+  });
   if (!response.ok) {
-    response = await fetch(url, {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
-      body: form.toString(),
-      cache: "no-store",
-    });
+    const getUrl = new URL(config.tokenUrl);
+    for (const [key, value] of form) getUrl.searchParams.set(key, value);
+    response = await fetch(getUrl, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
   }
   const raw = await response.text();
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
