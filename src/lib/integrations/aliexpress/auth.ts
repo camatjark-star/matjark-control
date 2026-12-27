@@ -56,20 +56,24 @@ export async function exchangeAliExpressCode(code: string): Promise<AliExpressCr
     client_secret: config.appSecret!,
     redirect_uri: config.callbackUrl,
   });
-  let response = await fetch(url, {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
-    body: form.toString(),
-    cache: "no-store",
-  });
+  const getUrl = new URL(config.tokenUrl);
+  for (const [key, value] of form) getUrl.searchParams.set(key, value);
+  let response = await fetch(getUrl, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
   if (!response.ok) {
-    const getUrl = new URL(config.tokenUrl);
-    for (const [key, value] of form) getUrl.searchParams.set(key, value);
-    response = await fetch(getUrl, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
+    response = await fetch(url, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+      cache: "no-store",
+    });
   }
   const raw = await response.text();
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
   let data: AliExpressTokenResponse;
-  try { data = JSON.parse(raw) as AliExpressTokenResponse; } catch { throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID"); }
+  try { data = JSON.parse(raw) as AliExpressTokenResponse; } catch {
+    const responseKind = contentType.includes("text/html") ? "HTML" : contentType.includes("text/") ? "TEXT" : "INVALID";
+    throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_RESPONSE_${responseKind}_${response.status}`, "AliExpress token endpoint did not return valid JSON.");
+  }
   const candidate = data as Record<string, unknown>;
   const nested = candidate.data && typeof candidate.data === "object" && !Array.isArray(candidate.data)
     ? candidate.data as Record<string, unknown>
