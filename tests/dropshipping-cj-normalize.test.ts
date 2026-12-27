@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeCjProductDetail, normalizeCjProductSearch } from "../src/lib/integrations/suppliers/cj/normalize";
 
+test("CJ Product List V2 normalizes nested data.result rows", () => {
+  const result = normalizeCjProductSearch({
+    data: { result: { totalRecords: 1, list: [{ productId: "cj-nested-1", productNameEn: "Travel bag", sku: "BAG-1", bigImage: "https://cf.cjdropshipping.com/bag.jpg", sellPrice: "8.50" }] } },
+  });
+  assert.equal(result.total, 1);
+  assert.equal(result.products[0]?.id, "cj-nested-1");
+  assert.equal(result.products[0]?.name, "Travel bag");
+});
+
 test("CJ Product List V2 normalizes its documented content.productList shape", () => {
   const result = normalizeCjProductSearch({
     pageSize: 20,

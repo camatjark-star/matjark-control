@@ -31,11 +31,47 @@ export function normalizeCjProductSearch(data: unknown) {
   if (!data || typeof data !== "object") return { products: [] as CjProductSearchItem[], total: 0 };
   const root = data as Record<string, unknown>;
   const candidates: unknown[] = [];
-  if (Array.isArray(root.content)) candidates.push(...root.content);
-  if (Array.isArray(root.productList)) candidates.push(...root.productList);
-  if (Array.isArray(root.list)) candidates.push(...root.list);
-  if (Array.isArray(root.records)) candidates.push(...root.records);
-  if (Array.isArray(data)) candidates.push(...data);
+  const containers: Record<string, unknown>[] = [root];
+  const visitedContainers = new Set<Record<string, unknown>>();
+  const seenCandidates = new Set<unknown>();
+  for (let depth = 0; depth < 4; depth++) {
+    const next: Record<string, unknown>[] = [];
+    for (const container of containers) {
+      if (visitedContainers.has(container)) continue;
+      visitedContainers.add(container);
+      for (const key of ["data", "result", "response", "content", "body", "page"] ) {
+        const value = container[key];
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            if (item && typeof item === "object" && !Array.isArray(item)) next.push(item as Record<string, unknown>);
+            if (!seenCandidates.has(item)) {
+              seenCandidates.add(item);
+              candidates.push(item);
+            }
+          }
+        } else if (value && typeof value === "object") {
+          next.push(value as Record<string, unknown>);
+        }
+      }
+      for (const key of ["content", "productList", "list", "records"]) {
+        const value = container[key];
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            if (!seenCandidates.has(item)) {
+              seenCandidates.add(item);
+              candidates.push(item);
+            }
+          }
+        }
+      }
+    }
+    containers.push(...next);
+  }
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      if (!seenCandidates.has(item)) candidates.push(item);
+    }
+  }
 
   const rows = candidates.flatMap(candidate => {
     if (!candidate || typeof candidate !== "object") return [];
@@ -50,16 +86,16 @@ export function normalizeCjProductSearch(data: unknown) {
   const products = rows.slice(0, 100).flatMap(item => {
     if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const row = item as Record<string, unknown>;
-    const id = String(row.id ?? row.pid ?? "").slice(0, 200);
-    const name = String(row.nameEn ?? row.productNameEn ?? row.productName ?? row.name ?? "").slice(0, 200);
+    const id = String(row.id ?? row.pid ?? row.productId ?? row.product_id ?? row.spuId ?? row.spu_id ?? "").slice(0, 200);
+    const name = String(row.nameEn ?? row.productNameEn ?? row.productName ?? row.productTitle ?? row.title ?? row.name ?? row.productNameCn ?? row.nameCn ?? "").slice(0, 200);
     if (!id || !name) return [];
-    const rawPrice = row.nowPrice ?? row.discountPrice ?? row.sellPrice;
+    const rawPrice = row.nowPrice ?? row.discountPrice ?? row.sellPrice ?? row.price ?? row.salePrice;
     const price = rawPrice == null ? null : String(rawPrice).slice(0, 40);
     return [{
       id,
       name,
       sku: String(row.sku ?? row.spu ?? row.productSku ?? "").slice(0, 200),
-      image: String(row.bigImage ?? row.productImage ?? "").slice(0, 1000) || null,
+      image: String(row.bigImage ?? row.productImage ?? row.image ?? row.imageUrl ?? row.mainImage ?? "").slice(0, 1000) || null,
       price,
       category: String(row.threeCategoryName ?? row.categoryName ?? "").slice(0, 200) || null,
       deliveryDays: String(row.deliveryCycle ?? "").slice(0, 40) || null,
@@ -68,8 +104,22 @@ export function normalizeCjProductSearch(data: unknown) {
       freeShipping: typeof (row.freeShipping ?? row.isFreeShipping) === "boolean" ? Boolean(row.freeShipping ?? row.isFreeShipping) : null,
     }];
   });
-  const totalRecords = Number(root.totalRecords);
-  return { products: products.slice(0, 100), total: Number.isFinite(totalRecords) && totalRecords > 0 ? totalRecords : products.length };
+  const uniqueProducts = products.filter((product, index, all) =>
+    all.findIndex(candidate => candidate.id === product.id && candidate.sku === product.sku) === index
+  );
+  const nestedContainers: Record<string, unknown>[] = [root];
+  for (let depth = 0; depth < 4; depth++) {
+    const next: Record<string, unknown>[] = [];
+    for (const container of nestedContainers) {
+      for (const key of ["data", "result", "response", "content", "body", "page"]) {
+        const value = container[key];
+        if (value && typeof value === "object" && !Array.isArray(value)) next.push(value as Record<string, unknown>);
+      }
+    }
+    nestedContainers.push(...next);
+  }
+  const totalRecords = nestedContainers.map(container => Number(container.totalRecords ?? container.total)).find(value => Number.isFinite(value) && value > 0) ?? 0;
+  return { products: uniqueProducts.slice(0, 100), total: Number.isFinite(totalRecords) && totalRecords > 0 ? totalRecords : uniqueProducts.length };
 }
 
 type CjProductDetailInput = {

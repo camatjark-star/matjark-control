@@ -70,10 +70,19 @@ export async function exchangeAliExpressCode(code: string): Promise<AliExpressCr
   const raw = await response.text();
   let data: AliExpressTokenResponse;
   try { data = JSON.parse(raw) as AliExpressTokenResponse; } catch { throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID"); }
-  if (!response.ok) {
-    throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_HTTP_${response.status}`, `AliExpress token exchange failed (${response.status}).`);
+  const candidate = data as Record<string, unknown>;
+  const nested = candidate.data && typeof candidate.data === "object" && !Array.isArray(candidate.data)
+    ? candidate.data as Record<string, unknown>
+    : null;
+  if (nested) {
+    data = { ...candidate, ...nested } as AliExpressTokenResponse;
   }
-  if (typeof data.access_token !== "string" || typeof data.refresh_token !== "string") {
+  if (!response.ok) {
+    const apiError = typeof data.error === "string" ? data.error : typeof candidate.error === "string" ? candidate.error : null;
+    const safeError = apiError && /^[A-Z0-9_.:-]{1,64}$/i.test(apiError) ? apiError : `HTTP_${response.status}`;
+    throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_${safeError.toUpperCase()}`, `AliExpress token exchange failed (${response.status}).`);
+  }
+  if (typeof data.access_token !== "string" || !data.access_token.trim() || typeof data.refresh_token !== "string" || !data.refresh_token.trim()) {
     throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID_FIELDS", "AliExpress token response did not contain access and refresh tokens.");
   }
   const now = Date.now();

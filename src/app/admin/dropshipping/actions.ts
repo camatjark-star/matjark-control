@@ -263,6 +263,7 @@ export async function createGlobalProduct(form: FormData) {
     const fxRate = decimal(text(form, "fx_rate", 40), "FX_RATE");
     const knownFees = decimal(text(form, "known_fees", 40) || "0", "KNOWN_FEES");
     const margin = decimal(text(form, "margin_percent", 40) || "0", "MARGIN_PERCENT");
+    const profitPerPieceUsd = decimal(text(form, "profit_per_piece_usd", 40) || "0", "PROFIT_PER_PIECE_USD");
     const manual = text(form, "manual_selling_price", 40);
     const lossApprovalNote = text(form, "loss_approval_note", 500);
     const categoryId = text(form, "category_id", 40) || null;
@@ -350,7 +351,10 @@ export async function createGlobalProduct(form: FormData) {
         const variantRule: GlobalPriceRule = variantHasMargin
           ? { ...ruleModel, percentage: variantMargin, fixedProfitEgp: "0", minimumProfitEgp: "0", manualSellingPriceEgp: null }
           : ruleModel;
-        const result = calculateGlobalSellingPrice({ supplierProductCost: variantCost, internationalShipping: variantShipping, exchangeRateToEgp: variantFx, otherCostsEgp: variantFees }, variantRule);
+        const profitAdjustedVariantCost = isCjApiImport
+          ? String((Number(variantCost) + Number(profitPerPieceUsd)).toFixed(8))
+          : variantCost;
+        const result = calculateGlobalSellingPrice({ supplierProductCost: profitAdjustedVariantCost, internationalShipping: variantShipping, exchangeRateToEgp: variantFx, otherCostsEgp: variantFees }, variantRule);
         const submittedStock = Number(row.stockQuantity ?? row.stock_quantity ?? stock);
         if (!Number.isInteger(submittedStock) || submittedStock < 0) throw new Error("INVALID_VARIANTS");
         const quoteProof = row.shippingQuoteProof;
@@ -370,7 +374,7 @@ export async function createGlobalProduct(form: FormData) {
           sku: String(providerVariant?.variantSku ?? row.sku ?? "").trim().slice(0, 80) || null,
           sale_price: result.sellingPriceEgp, stock_quantity: variantStock, is_available: row.isAvailable !== false,
           source_cost_snapshot: {
-            supplier_cost: variantCost, shipping: variantShipping, fx_rate: variantFx, known_fees: variantFees,
+            supplier_cost: profitAdjustedVariantCost, shipping: variantShipping, fx_rate: variantFx, known_fees: variantFees,
             landed_cost: result.landedCostEgp, sale_price: result.sellingPriceEgp, source_index: index,
             shipping_quote_verified: quoteVerified,
             shipping_quote_method: quoteVerified ? String(quoteRecord?.method ?? "").trim().slice(0, 120) || null : null,
@@ -404,8 +408,14 @@ export async function createGlobalProduct(form: FormData) {
       return_policy: { ar: text(form, "return_policy_ar", 1000), en: text(form, "return_policy_en", 1000) }, variants,
     } });
     if (error || !productId) return { ok: false, message: error?.code === "23505" ? "هذا المنتج مستورد مسبقًا من المصدر نفسه." : error?.message?.includes("below landed cost") ? "سعر البيع أقل من التكلفة الواصلة؛ فعّل موافقة الخسارة فقط بقرار إداري موثق." : "تعذر حفظ المنتج العالمي. راجع سجل الإدخال والمصدر والمورد." };
-    revalidatePath("/admin/dropshipping"); revalidatePath("/admin/dropshipping/products");
-    return { ok: true, message: `حُفظ المنتج ${String(productId)} للمراجعة. لم يُنشر للعميل بعد.` };
+    if (isCjApiImport) {
+      const publishResult = await db.rpc("set_global_product_status", { p_product_id: productId, p_status: "published" });
+      if (publishResult.error) return { ok: false, message: "حُفظ المنتج لكن تعذر نشره تلقائيًا. تحقق من مخزون المنتج وحالة الموافقة." };
+    }
+    revalidatePath("/admin/dropshipping"); revalidatePath("/admin/dropshipping/products"); revalidatePath("/global-products"); revalidatePath("/store");
+    return { ok: true, message: isCjApiImport
+      ? `نُشر المنتج ${String(productId)} مباشرة في المتجر بالسعر بالجنيه.`
+      : `حُفظ المنتج ${String(productId)} للمراجعة. لم يُنشر للعميل بعد.` };
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
     const message = code === "INVALID_LOSS_APPROVAL"

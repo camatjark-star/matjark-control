@@ -18,6 +18,9 @@ function errorCode(error: unknown) {
 }
 
 function errorMessage(error: unknown) {
+  if (error instanceof Error && error.message === "CJ_CREDENTIAL_DECRYPT_FAILED") return "تعذر فك تشفير مفتاح CJ المحفوظ سابقًا؛ احذف بيانات الربط القديمة ثم احفظ API Key مرة أخرى.";
+  if (error instanceof Error && error.message === "CJ_CREDENTIAL_READ_FAILED") return "تعذر قراءة بيانات CJ المشفرة من Supabase؛ تحقق من Service Role واتصال الخادم.";
+  if (error instanceof Error && error.message === "CJ_SERVICE_ROLE_UNAVAILABLE") return "مفتاح خدمة Supabase غير متاح للخادم. تعذر التحقق من CJ.";
   if (error instanceof Error && error.message === "CJ_CONNECTION_NOT_VERIFIED") return "اختبر اتصال CJ من لوحة المنصات قبل البحث أو طلب التسعير.";
   if (error instanceof CjApiError) {
     if (error.kind === "credentials") return "بيانات CJ غير صالحة أو انتهت صلاحية الرمز. تحقق من API Key ثم أعد حفظه.";
@@ -120,7 +123,7 @@ export async function searchCjCatalog(keyword: string, page = 1): Promise<{ ok: 
       ok: true,
       message: products.length
         ? `تم جلب ${products.length} منتجًا من واجهة CJ الفعلية.`
-        : "لم تُرجع CJ نتائج مطابقة لكلمة البحث.",
+        : `لم تُرجع CJ بطاقات مطابقة لكلمة البحث. إجمالي المصدر: ${String(result.total ?? 0)}.`,
       products,
       total: result.total,
     };

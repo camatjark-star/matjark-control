@@ -125,6 +125,8 @@ type CjImportApply = {
   imageUrls: string[];
   warehouses: Record<string, { id: string; name: string; countryCode: string; quantity: number }>;
   shippingCosts: Record<string, { costUsd: string; eta: string; method: string; proof: { originCountry: string; destinationCountry: string; variantId: string; warehouseId: string; warehouseName: string; stockQuantity: number; method: string; costUsd: string; expiresAt: number; signature: string } }>;
+  fxRate: string;
+  profitPerPieceUsd: string;
 };
 
 function CjProductImportPanel({ suppliers, onApply }: { suppliers: { id: string; display_name: string }[]; onApply: (value: CjImportApply) => void }) {
@@ -146,6 +148,8 @@ function CjProductImportPanel({ suppliers, onApply }: { suppliers: { id: string;
   const [shippingCosts, setShippingCosts] = useState<CjImportApply["shippingCosts"]>({});
   const [selectedVariantIds, setSelectedVariantIds] = useState<string[]>([]);
   const [selectedPreviewImage, setSelectedPreviewImage] = useState("");
+  const [fxRate, setFxRate] = useState("");
+  const [profitPerPieceUsd, setProfitPerPieceUsd] = useState("0");
   const [message, setMessage] = useState("");
   const [busy, startTransition] = useTransition();
   useEffect(() => {
@@ -170,7 +174,7 @@ function CjProductImportPanel({ suppliers, onApply }: { suppliers: { id: string;
   }, [rawProducts, sortBy, minPrice, maxPrice, onlyDiscount, onlyFreeShipping]);
 
   const selectedVariants = detail?.variants.filter(variant => selectedVariantIds.includes(variant.id)) ?? [];
-  const canApply = Boolean(detail && supplierId && selectedVariants.length > 0 && selectedVariants.every(variant =>
+  const canApply = Boolean(detail && supplierId && Number(fxRate) > 0 && Number(profitPerPieceUsd) >= 0 && selectedVariants.length > 0 && selectedVariants.every(variant =>
     arabicNames[variant.id]?.trim() && variant.stock !== null && (variant.stock === 0 || (Boolean(selectedWarehouses[variant.id]?.id) && Boolean(shippingCosts[variant.id])))));
 
   async function search(nextPage = 1) {
@@ -322,8 +326,12 @@ function CjProductImportPanel({ suppliers, onApply }: { suppliers: { id: string;
           <div className="grid gap-1"><button type="button" disabled={busy} onClick={() => void refreshInventory(variant)} className="min-h-9 rounded-lg border border-[var(--line)] px-2 text-[11px] font-bold disabled:opacity-50">تحديث المخزون</button><button type="button" disabled={busy || !selected?.id} onClick={() => void quoteShipping(variant)} className="min-h-9 rounded-lg border border-[var(--line)] px-2 text-[11px] font-bold disabled:opacity-50">تقدير الشحن المبسط إلى مصر</button></div>
         </div>;
       })}</div></div> : <p className="text-xs text-[var(--muted)]">لم تُرجع CJ خيارات للمنتج. لا تُنشئ خيارًا افتراضيًا وهميًا.</p>}
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="grid gap-1 text-[11px] font-bold">الدولار الواحد يساوي كم جنيهًا؟<input value={fxRate} onChange={event => setFxRate(event.target.value)} type="number" min="0.00000001" step="0.00000001" required className="min-h-9 rounded-lg border border-[var(--line)] px-2" dir="ltr" placeholder="مثال: 50"/></label>
+        <label className="grid gap-1 text-[11px] font-bold">مكسب إضافي لكل قطعة بالدولار<input value={profitPerPieceUsd} onChange={event => setProfitPerPieceUsd(event.target.value)} type="number" min="0" step="0.0001" className="min-h-9 rounded-lg border border-[var(--line)] px-2" dir="ltr" placeholder="مثال: 0.25"/></label>
+      </div>
       <p className="text-[11px] leading-5 text-[var(--muted)]">يلزم تحديث مخزون API وترجمة كل خيار، مع تقدير شحن مبسط من CJ لكل خيار متاح، قبل نقل بيانات المنتج. خيار المخزون الصفري لا يحتاج عرض شحن. التكلفة النهائية قد تختلف عند تأكيد الشحنة.</p>
-      <button type="button" disabled={!canApply || busy} onClick={() => detail && onApply({ supplierId, product: detail, selectedVariantIds, variantNamesAr: arabicNames, imageUrls: images, warehouses: selectedWarehouses, shippingCosts })} className="min-h-10 rounded-lg bg-[var(--brand-orange)] px-4 text-xs font-bold text-white disabled:opacity-50">{canApply ? "نقل البيانات إلى نموذج المراجعة" : "أكمل المخزون والترجمة وعروض الشحن المطلوبة"}</button>
+      <button type="button" disabled={!canApply || busy} onClick={() => detail && onApply({ supplierId, product: detail, selectedVariantIds, variantNamesAr: arabicNames, imageUrls: images, warehouses: selectedWarehouses, shippingCosts, fxRate, profitPerPieceUsd })} className="min-h-10 rounded-lg bg-[var(--brand-orange)] px-4 text-xs font-bold text-white disabled:opacity-50">{canApply ? "نقل ونشر بيانات المنتج" : "أكمل المخزون والترجمة وعروض الشحن والسعر المطلوبة"}</button>
     </div> : null}
   </section>;
 }
@@ -414,11 +422,18 @@ export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: 
       arabicDescriptionField.value = toArabicProductDescription(product.description);
     }
     setValue("supplier_currency", "USD");
+    setValue("fx_rate", value.fxRate);
+    setValue("profit_per_piece_usd", value.profitPerPieceUsd);
     setValue("supplier_cost", baseCost);
     setValue("stock_quantity", variants.length && variants.every(variant => variant.stockQuantity >= 0) ? String(variants.reduce((sum, variant) => sum + variant.stockQuantity, 0)) : "0");
     setValue("images", value.imageUrls.join("\n"));
     setValue("variants_json", JSON.stringify(variants, null, 2));
     setValue("original_payload_json", JSON.stringify({ provider: "cj", import_method: "cj_api", product: { pid: product.id, name: product.name, sku: product.sku, description: product.description, price: product.price, weightGrams: product.weightGrams, category: product.category, images: product.images, properties: product.properties }, variants: product.variants }, null, 2));
+    setClientError("");
+    queueMicrotask(() => {
+      if (form.checkValidity()) form.requestSubmit();
+      else setClientError("أكمل الحقول المطلوبة للسعر والمخزون ثم أعد المحاولة.");
+    });
   }
   useEffect(() => {
     if (!state) return;
@@ -490,7 +505,8 @@ export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: 
       <label className="grid gap-1 text-sm font-bold">عملة المورد<input name="supplier_currency" defaultValue="USD" required maxLength={3} pattern="[A-Za-z]{3}" className="min-h-11 rounded-xl border border-[var(--line)] px-3 text-left uppercase" dir="ltr"/></label>
       <label className="grid gap-1 text-sm font-bold">تكلفة المنتج لدى المورد<input name="supplier_cost" type="number" min="0" step="0.0001" required className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr"/></label>
       <label className="grid gap-1 text-sm font-bold">الشحن الدولي بعملة المورد<input name="international_shipping_cost" type="number" min="0" step="0.0001" defaultValue="0" className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr"/></label>
-      <label className="grid gap-1 text-sm font-bold">سعر التحويل إلى EGP<input name="fx_rate" type="number" min="0.00000001" step="0.00000001" required className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr"/></label>
+      <label className="grid gap-1 text-sm font-bold">الدولار الواحد يساوي كم جنيهًا؟<input name="fx_rate" type="number" min="0.00000001" step="0.00000001" required className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr" placeholder="مثال: 50"/></label>
+      <label className="grid gap-1 text-sm font-bold">مكسب إضافي لكل قطعة بالدولار<input name="profit_per_piece_usd" type="number" min="0" step="0.0001" defaultValue="0" className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr" placeholder="مثال: 0.25"/></label>
       <label className="grid gap-1 text-sm font-bold">الرسوم المعروفة بالجنيه<input name="known_fees" type="number" min="0" step="0.0001" defaultValue="0" className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr"/></label>
       <label className="grid gap-1 text-sm font-bold">هامش الربح (%)<input name="margin_percent" type="number" min="0" step="0.01" defaultValue="0" className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr"/></label>
       <label className="grid gap-1 text-sm font-bold">سعر بيع يدوي اختياري<input name="manual_selling_price" type="number" min="0" step="0.01" className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr"/></label>
@@ -504,7 +520,7 @@ export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: 
     </section>
     <ActionState state={state}/>
     {<label className="grid min-w-0 gap-1 text-sm font-bold sm:col-span-2 lg:col-span-3 xl:col-span-4">سبب توثيق السماح بالخسارة<textarea name="loss_approval_note" rows={2} maxLength={500} className="rounded-xl border border-[var(--line)] p-3 font-normal"/><span className="text-xs font-normal text-[var(--muted)]">مطلوب فقط عند تفعيل السماح بالخسارة في المنتج أو قاعدة التسعير.</span></label>}
-    <button disabled={pending || uploading || suppliers.length === 0} className="min-h-12 rounded-xl bg-[var(--brand-orange)] px-5 font-extrabold text-white disabled:opacity-60">{uploading ? "جارٍ رفع صور المنتج…" : pending ? "جارٍ حفظ بيانات المصدر وحساب السعر…" : "حفظ للمراجعة"}</button>
+    <button disabled={pending || uploading || suppliers.length === 0} className="min-h-12 rounded-xl bg-[var(--brand-orange)] px-5 font-extrabold text-white disabled:opacity-60">{uploading ? "جارٍ رفع صور المنتج…" : pending ? "جارٍ حفظ وحساب ونشر المنتج…" : "نشر المنتج مباشرًا"}</button>
   </form>;
 }
 

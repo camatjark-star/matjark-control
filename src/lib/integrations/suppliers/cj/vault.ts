@@ -17,7 +17,9 @@ export async function readCjCredentials() {
   const { data, error } = await admin.from("global_provider_credentials").select("ciphertext").eq("provider_id", "cj").maybeSingle();
   if (error) throw new Error("CJ_CREDENTIAL_READ_FAILED");
   if (!data?.ciphertext) return null;
-  const raw = decryptProviderSecret(decodeDatabaseCiphertext(data.ciphertext));
+  let raw: string | null;
+  try { raw = decryptProviderSecret(decodeDatabaseCiphertext(data.ciphertext)); }
+  catch { throw new Error("CJ_CREDENTIAL_DECRYPT_FAILED"); }
   if (!raw) return null;
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { throw new Error("CJ_CREDENTIAL_PAYLOAD_INVALID"); }

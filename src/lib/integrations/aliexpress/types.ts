@@ -6,6 +6,8 @@ export type AliExpressTokenResponse = {
   refresh_token_valid_time?: number;
   account?: string;
   user_nick?: string;
+  error?: string;
+  error_description?: string;
   [key: string]: unknown;
 };
 
