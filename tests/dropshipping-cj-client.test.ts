@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CjApiError, cjRequest } from "../src/lib/integrations/suppliers/cj/client-core";
+import { buildCjSupplierOrderPayload } from "../src/lib/integrations/suppliers/cj/orders-core";
 
 test("CJ requests stay on the official host and keep tokens in the server-side header", async () => {
   let requestUrl = "";
@@ -43,4 +44,58 @@ test("CJ errors are normalized without copying provider response text", async ()
       return true;
     },
   );
+});
+
+test("CJ order payload creates an unpaid order and validates address, logistics, and variants", () => {
+  const payload = buildCjSupplierOrderPayload({
+    orderNumber: "global-fulfillment:order-1:supplier-1",
+    shippingCountry: "Egypt",
+    shippingCountryCode: "EG",
+    shippingCity: "Cairo",
+    shippingCustomerName: "Customer",
+    shippingAddress: "Street 1",
+    logisticName: "CJPacket",
+    fromCountryCode: "CN",
+    products: [{ vid: "variant-1", quantity: 2, storeLineItemId: "order-1:0:variant-1" }],
+  });
+
+  assert.equal(payload.payType, 3);
+  assert.equal(payload.orderFlow, 1);
+  assert.equal(payload.products[0].quantity, 2);
+  assert.throws(() => buildCjSupplierOrderPayload({
+    orderNumber: "order-1",
+    shippingCountry: "Egypt",
+    shippingCountryCode: "EG",
+    shippingCity: "Cairo",
+    shippingCustomerName: "Customer",
+    shippingAddress: "Street 1",
+    logisticName: "",
+    fromCountryCode: "CN",
+    products: [{ vid: "variant-1", quantity: 1, storeLineItemId: "line-1" }],
+  }), /CJ_ORDER_LOGISTICS_INVALID/);
+});
+
+test("CJ unpaid orders use the official create-order endpoint and stable payload", async () => {
+  let requestUrl = "";
+  let requestInit: RequestInit | undefined;
+  await cjRequest("/shopping/order/createOrderV2", {
+    method: "POST",
+    token: "fixture-server-token",
+    body: { orderNumber: "same-key", payType: 3, products: [{ vid: "variant-1", quantity: 1 }] },
+    fetcher: async (input, init) => {
+      requestUrl = String(input);
+      requestInit = init;
+      return new Response(JSON.stringify({ code: 200, result: true, success: true, data: { orderId: "cj-order-1" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  assert.equal(new URL(requestUrl).pathname, "/api2.0/v1/shopping/order/createOrderV2");
+  assert.equal(new Headers(requestInit?.headers).get("CJ-Access-Token"), "fixture-server-token");
+  assert.deepEqual(JSON.parse(String(requestInit?.body)), {
+    orderNumber: "same-key",
+    payType: 3,
+    products: [{ vid: "variant-1", quantity: 1 }],
+  });
 });

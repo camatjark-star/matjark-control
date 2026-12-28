@@ -15,6 +15,9 @@ import type { AliExpressProduct } from "@/lib/integrations/aliexpress/normalize"
 import { loadAliExpressProductDetail } from "@/app/admin/dropshipping/aliexpress-actions";
 import { validateProviderCredentials } from "@/lib/dropshipping/provider-credentials";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { CjApiError } from "@/lib/integrations/suppliers/cj/client";
+import { createCjSupplierOrder } from "@/lib/integrations/suppliers/cj/orders";
+import { buildCjSupplierOrderPayload } from "@/lib/integrations/suppliers/cj/orders-core";
 
 function text(form: FormData, key: string, max = 500) {
   return String(form.get(key) ?? "").trim().slice(0, max);
@@ -685,15 +688,246 @@ export async function updateGlobalProductPresentation(form: FormData) {
   }
 }
 
+export async function updateGlobalProductSupplyCosts(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
+  const productId = text(form, "product_id", 40);
+  const shippingRaw = text(form, "international_shipping_cost", 40);
+  const fxRaw = text(form, "fx_rate", 40);
+  const profitRaw = text(form, "profit_percent", 40);
+  const saleRaw = text(form, "sale_price", 40);
+  const priceMode = text(form, "price_mode", 20);
+  if (!/^[0-9a-f-]{36}$/i.test(productId)
+    || !/^(?:\d{1,10}(?:\.\d{1,4})?|\.\d{1,4})$/.test(shippingRaw)
+    || !/^(?:\d{1,10}(?:\.\d{1,8})?|\.\d{1,8})$/.test(fxRaw)
+    || !/^-?(?:\d{1,6}(?:\.\d{1,4})?|\.\d{1,4})$/.test(profitRaw)
+    || !/^(?:\d{1,10}(?:\.\d{1,2})?|\.\d{1,2})$/.test(saleRaw)
+    || !["margin", "sale_price"].includes(priceMode)
+    || Number(shippingRaw) < 0 || Number(fxRaw) <= 0 || Number(saleRaw) <= 0
+    || Number(profitRaw) <= -100 || Number(profitRaw) > 9999.9999) {
+    return { ok: false, message: "تحقق من الشحن وسعر الصرف ونسبة الربح وسعر البيع." };
+  }
+
+  const { error } = await db.rpc("update_global_product_pricing_and_supply_costs", {
+    p_product_id: productId,
+    p_shipping_cost: decimal(shippingRaw, "INTERNATIONAL_SHIPPING"),
+    p_fx_rate: decimal(fxRaw, "FX_RATE"),
+    p_profit_percent: profitRaw,
+    p_sale_price: decimal(saleRaw, "SALE_PRICE"),
+    p_price_mode: priceMode,
+  });
+  if (error) {
+    console.error("matjark_global_product_supply_costs", JSON.stringify({
+      operation: "update_global_product_supply_costs",
+      dbCode: error.code,
+    }));
+    const message = error.code === "23514"
+      ? error.message.includes("loss")
+        ? "سعر البيع أقل من التكلفة الواصلة ولا يوجد اعتماد خسارة لهذا المنتج."
+        : "التكلفة أو سعر البيع لا يناسب أحد خيارات المنتج؛ راجع السعر والربح."
+      : error.code === "22023"
+        ? "تعذر التعديل لأن قيم التكلفة أو الربح أو سعر البيع غير صالحة."
+        : error.code === "42501"
+          ? "لا تملك صلاحية تعديل تكاليف التوريد."
+          : error.code === "PGRST202" || error.code === "42883"
+            ? "ميزة تعديل السعر والتكلفة غير متاحة في قاعدة البيانات؛ يلزم تطبيق Migration 0124."
+            : `تعذر حفظ تكاليف التوريد (رمز قاعدة البيانات ${error.code}). لم تُحفظ التغييرات.`;
+    return { ok: false, message };
+  }
+
+  const { data: product } = await db.from("products").select("slug").eq("id", productId).maybeSingle();
+  revalidatePath("/admin/dropshipping/products");
+  revalidatePath(`/admin/dropshipping/products/${productId}`);
+  revalidatePath("/admin/dropshipping/stores");
+  revalidatePath("/api/global-products");
+  revalidatePath("/api/global-stores");
+  if (product?.slug) revalidatePath(`/api/global-products/${encodeURIComponent(product.slug)}`);
+  return { ok: true, message: "تم تحديث التكلفة الواصلة وسعر البيع والربح لجميع الخيارات وحفظ سجل جديد للسعر." };
+}
+
 export async function reviewGlobalPurchase(form: FormData) {
   const { db } = await requireAdminPermission("orders.manage", "/admin/dropshipping/orders");
   const id = text(form, "fulfillment_id", 40);
   const approve = text(form, "decision", 20) === "approve";
   if (!/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, message: "معرّف التوريد غير صالح." };
+  const { data: fulfillment, error: lookupError } = await db.from("global_fulfillments")
+    .select("provider_id").eq("id", id).maybeSingle();
+  if (lookupError || !fulfillment) return { ok: false, message: "تعذر التحقق من منصة التوريد قبل الاعتماد." };
   const { error } = await db.rpc("review_global_purchase", { p_fulfillment_id: id, p_approve: approve, p_note: text(form, "note", 500) });
   if (error) return { ok: false, message: error.message.includes("Supplier purchase has already") ? "تم اعتماد شراء المورد أو بدؤه. استخدم مسار الإرجاع والتسوية بدل إلغاء الطلب." : "تعذر تحديث قرار الشراء؛ قد تكون حالة الطلب أو التوريد تغيرت." };
+  if (approve && fulfillment.provider_id === "cj") {
+    const submission = await submitApprovedCjSupplierOrder(db, id);
+    revalidatePath("/admin/dropshipping/orders"); revalidatePath("/orders");
+    return submission.ok
+      ? { ok: true, message: submission.message }
+      : { ok: false, message: `تم حفظ الاعتماد، لكن تعذر إنشاء طلب CJ غير المدفوع: ${submission.message} يمكنك إعادة المحاولة من سجل التوريد.` };
+  }
   revalidatePath("/admin/dropshipping/orders"); revalidatePath("/orders");
-  return { ok: true, message: approve ? "اعتمد الشراء اليدوي. لم يتم إرسال طلب شراء للمورد تلقائيًا." : "أُلغي طلب التوريد وأعيد المخزون. إذا كان العميل قد دفع، سجّل الاسترداد من لوحة المدفوعات." };
+  return { ok: true, message: approve ? "اعتمد الشراء اليدوي. منصة التوريد هذه لا تملك حاليًا API شراء رسميًا متصلًا." : "أُلغي طلب التوريد وأعيد المخزون. إذا كان العميل قد دفع، سجّل الاسترداد من لوحة المدفوعات." };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function cjOrderFailureMessage(error: unknown) {
+  if (error instanceof CjApiError) {
+    if (error.kind === "credentials") return "بيانات اتصال CJ غير صالحة أو منتهية.";
+    if (error.kind === "permission") return "حساب CJ لا يملك صلاحية إنشاء الطلب غير المدفوع.";
+    if (error.kind === "rate_limit") return "تجاوزت طلبات CJ الحد المسموح؛ أعد المحاولة لاحقًا.";
+    if (error.kind === "network") return "انقطع الاتصال بـCJ؛ أعد المحاولة، وسيُستخدم رقم الطلب الثابت لمنع التكرار.";
+    return "رفض CJ إنشاء الطلب. راجع المنتجات والشحن والإعدادات لدى CJ.";
+  }
+  if (error instanceof Error && error.message.startsWith("CJ_")) return "تعذر تجهيز الطلب من بيانات المنتج أو عنوان التوصيل. راجع مصدر المنتج وبيانات العنوان.";
+  return "تعذر الاتصال الآمن بـCJ أو تسجيل نتيجة الطلب.";
+}
+
+async function submitApprovedCjSupplierOrder(db: Awaited<ReturnType<typeof requireAdminPermission>>["db"], fulfillmentId: string) {
+  const admin = createAdminClient();
+  if (!admin) return { ok: false, message: "خدمة Supabase الآمنة غير متاحة." };
+
+  const { data: fulfillment, error: fulfillmentError } = await admin.from("global_fulfillments")
+    .select("id,order_id,supplier_id,provider_id,status,idempotency_key,items_snapshot,origin_country_snapshot")
+    .eq("id", fulfillmentId).maybeSingle();
+  if (fulfillmentError || !fulfillment) return { ok: false, message: "تعذر تحميل بيانات التوريد." };
+  if (fulfillment.provider_id !== "cj" || fulfillment.status !== "purchase_approved") {
+    return { ok: false, message: "هذا التوريد ليس طلب CJ معتمدًا." };
+  }
+  const { data: previousSubmission, error: submissionError } = await admin.from("global_supplier_order_submissions")
+    .select("external_order_id").eq("fulfillment_id", fulfillmentId).maybeSingle();
+  if (submissionError) return { ok: false, message: "تحقق من تطبيق Migration 0123 قبل إرسال طلب المورد." };
+  if (previousSubmission) return { ok: true, message: "طلب CJ غير المدفوع مسجل مسبقًا؛ لم يُرسل طلب مكرر." };
+
+  const [{ data: provider, error: providerError }, { data: supplier, error: supplierError }, { data: order, error: orderError }] = await Promise.all([
+    admin.from("global_dropship_providers").select("integration_status").eq("id", "cj").maybeSingle(),
+    admin.from("global_dropship_suppliers").select("provider_id,status").eq("id", fulfillment.supplier_id).maybeSingle(),
+    admin.from("orders").select("id,customer_id,address_id").eq("id", fulfillment.order_id).maybeSingle(),
+  ]);
+  if (providerError || supplierError || orderError || !provider || !supplier || !order) {
+    return { ok: false, message: "تعذر التحقق من اتصال CJ أو المورد أو طلب العميل." };
+  }
+  if (provider.integration_status !== "connected" || supplier.provider_id !== "cj" || supplier.status !== "active") {
+    return { ok: false, message: "اختبر اتصال CJ وتأكد من أن المورد نشط قبل إعادة الإرسال." };
+  }
+
+  const items = Array.isArray(fulfillment.items_snapshot) ? fulfillment.items_snapshot : [];
+  if (!items.length || items.length > 20) return { ok: false, message: "عدد عناصر التوريد غير صالح لطلب CJ." };
+  const productIds = [...new Set(items.map(item => String(asRecord(item)?.product_id ?? "")).filter(Boolean))];
+  const variantIds = [...new Set(items.map(item => String(asRecord(item)?.variant_id ?? "")).filter(Boolean))];
+  if (!productIds.length) return { ok: false, message: "لا يحتوي سجل التوريد على منتجات صالحة." };
+
+  const [{ data: sources, error: sourceError }, { data: variants, error: variantsError }, { data: address, error: addressError }, { data: profile, error: profileError }] = await Promise.all([
+    admin.from("global_product_sources").select("product_id,provider_id,supplier_id,source_variants").in("product_id", productIds),
+    variantIds.length
+      ? admin.from("product_variants").select("id,product_id,sort_order,name").in("id", variantIds)
+      : Promise.resolve({ data: [], error: null }),
+    admin.from("addresses").select("user_id,line1,line2,city,country,phone").eq("id", order.address_id).eq("user_id", order.customer_id).maybeSingle(),
+    admin.from("profiles").select("full_name,email,phone").eq("id", order.customer_id).maybeSingle(),
+  ]);
+  if (sourceError || variantsError || addressError || profileError || !address || !profile) {
+    return { ok: false, message: "تعذر تحميل مصدر المنتجات أو عنوان العميل المحفوظ." };
+  }
+
+  const sourceByProduct = new Map((sources ?? []).map(source => [source.product_id, source]));
+  const variantById = new Map((variants ?? []).map(variant => [variant.id, variant]));
+  const orderProducts: Array<{ vid: string; quantity: number; storeLineItemId: string; variantOptions?: string }> = [];
+  const logistics = new Set<string>();
+  const origins = new Set<string>();
+  for (const [index, itemValue] of items.entries()) {
+    const item = asRecord(itemValue);
+    const productId = String(item?.product_id ?? "");
+    const source = sourceByProduct.get(productId);
+    if (!item || !source || source.provider_id !== "cj" || source.supplier_id !== fulfillment.supplier_id) {
+      return { ok: false, message: "تغير مصدر أحد المنتجات؛ لم يُرسل طلب CJ." };
+    }
+    const variantId = item.variant_id == null ? "" : String(item.variant_id);
+    const variant = variantId ? variantById.get(variantId) : null;
+    if (variantId && (!variant || variant.product_id !== productId)) {
+      return { ok: false, message: "تعذر مطابقة خيار المنتج مع نسخة المورد." };
+    }
+    const sourceVariants = Array.isArray(source.source_variants) ? source.source_variants : [];
+    const sourceVariant = asRecord(sourceVariants[variant?.sort_order ?? 0]);
+    const sourceCost = asRecord(sourceVariant?.source_cost_snapshot);
+    const supplierVariantId = String(sourceVariant?.source_variant_id ?? "");
+    const logisticName = String(sourceCost?.shipping_quote_method ?? "").trim();
+    const origin = String(sourceCost?.warehouse_country ?? sourceCost?.warehouseCountry ?? sourceVariant?.source_warehouse_country ?? "").trim().toUpperCase();
+    const quantity = Number(item.quantity);
+    if (!supplierVariantId || !logisticName || !/^[A-Z]{2}$/.test(origin)
+      || !Number.isInteger(quantity) || quantity < 1 || quantity > 50) {
+      return { ok: false, message: "بيانات خيار CJ أو إثبات الشحن غير مكتملة؛ لم يُرسل طلب." };
+    }
+    origins.add(origin);
+    logistics.add(logisticName);
+    const variantName = asRecord(sourceVariant?.name);
+    orderProducts.push({
+      vid: supplierVariantId,
+      quantity,
+      storeLineItemId: `${fulfillment.order_id}:${index}:${variantId || productId}`.slice(0, 125),
+      ...(variantName ? { variantOptions: String(variantName.en ?? variantName.ar ?? "").slice(0, 100) } : {}),
+    });
+  }
+
+  const destinationCountry = String(address.country ?? "").trim().toUpperCase();
+  const countryName = destinationCountry === "EG" ? "Egypt" : "";
+  const originCountry = String(fulfillment.origin_country_snapshot ?? "").trim().toUpperCase();
+  if (!countryName || origins.size !== 1 || !origins.has(originCountry) || logistics.size !== 1) {
+    return { ok: false, message: "بلد التوصيل أو المنشأ أو طريقة الشحن غير متوافقة؛ أرسل هذا التوريد يدويًا." };
+  }
+
+  let payload;
+  try {
+    payload = buildCjSupplierOrderPayload({
+      orderNumber: fulfillment.idempotency_key,
+      shippingCountry: countryName,
+      shippingCountryCode: destinationCountry,
+      shippingCity: String(address.city ?? ""),
+      shippingCustomerName: String(profile.full_name ?? ""),
+      shippingAddress: String(address.line1 ?? ""),
+      shippingAddress2: String(address.line2 ?? ""),
+      shippingPhone: String(address.phone ?? profile.phone ?? ""),
+      email: String(profile.email ?? ""),
+      logisticName: [...logistics][0],
+      fromCountryCode: originCountry,
+      products: orderProducts,
+    });
+  } catch (error) {
+    return { ok: false, message: cjOrderFailureMessage(error) };
+  }
+
+  try {
+    const credentials = await readCjCredentials();
+    if (!credentials) return { ok: false, message: "لم تُحفظ بيانات اتصال CJ." };
+    const auth = await ensureCjAccessToken(credentials);
+    if (auth.changed) await persistCjCredentials(auth.credentials);
+    const result = await createCjSupplierOrder(auth.token, payload);
+    if (typeof result?.orderId !== "string" || !result.orderId.trim()
+      || (result.orderNumber && result.orderNumber !== payload.orderNumber)) {
+      throw new Error("CJ_ORDER_RESPONSE_INVALID");
+    }
+    const { error } = await db.rpc("record_global_cj_order_submission", {
+      p_fulfillment_id: fulfillmentId,
+      p_provider_order_reference: result.orderId,
+    });
+    if (error) {
+      console.error("matjark_global_cj_order", JSON.stringify({ operation: "record_submission", dbCode: error.code }));
+      return { ok: false, message: "أنشأ CJ الطلب غير المدفوع، لكن تعذر تسجيل رقمه. أعد المحاولة؛ رقم الطلب الثابت يمنع إنشاء نسخة أخرى." };
+    }
+    return { ok: true, message: `أُنشئ طلب CJ غير المدفوع (${result.orderId}). ادفعه من حساب CJ ثم سجّل الشراء والتتبع هنا.` };
+  } catch (error) {
+    const errorCode = error instanceof CjApiError
+      ? `CJ_${error.kind.toUpperCase()}_${error.code ?? "UNKNOWN"}`
+      : error instanceof Error && /^CJ_[A-Z0-9_]+$/.test(error.message) ? error.message : "CJ_ORDER_SUBMISSION_FAILED";
+    console.error("matjark_global_cj_order", JSON.stringify({ operation: "create_unpaid_order", errorCode }));
+    return { ok: false, message: cjOrderFailureMessage(error) };
+  }
+}
+
+export async function retryGlobalSupplierOrderSubmission(form: FormData) {
+  const { db } = await requireAdminPermission("orders.manage", "/admin/dropshipping/orders");
+  const fulfillmentId = text(form, "fulfillment_id", 40);
+  if (!/^[0-9a-f-]{36}$/i.test(fulfillmentId)) return { ok: false, message: "معرّف التوريد غير صالح." };
+  const result = await submitApprovedCjSupplierOrder(db, fulfillmentId);
+  revalidatePath("/admin/dropshipping/orders");
+  return result;
 }
 
 export async function recordManualGlobalPurchase(form: FormData) {

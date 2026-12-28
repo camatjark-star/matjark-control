@@ -34,7 +34,7 @@ export async function archiveInvoice(invoiceId: string) {
   const { data: invoice, error: invoiceError } = await admin.from("invoices").select("id,invoice_number,order_id,total_amount,created_at,pdf_storage_path").eq("id", invoiceId).maybeSingle();
   if (invoiceError || !invoice) throw new Error("Invoice not found");
   const { data: order, error: orderError } = await admin.from("orders")
-    .select("admin_deleted_at,order_number,total_amount,subtotal,tax_amount,delivery_fee,discount_amount,created_at,customer:profiles!orders_customer_id_fkey(full_name,email,phone),vendor:vendors(business_name),items:order_items(product_name,quantity,unit_price,discount_amount,total_amount)")
+    .select("admin_deleted_at,order_number,fulfillment_type,total_amount,subtotal,tax_amount,delivery_fee,discount_amount,created_at,customer:profiles!orders_customer_id_fkey(full_name,email,phone),vendor:vendors(business_name),items:order_items(product_name,quantity,unit_price,discount_amount,total_amount)")
     .eq("id", invoice.order_id).single();
   if (orderError || !order || order.admin_deleted_at) throw new Error("Invoice order is unavailable");
   if (invoice.pdf_storage_path) return invoice.pdf_storage_path;
@@ -76,7 +76,14 @@ export async function archiveInvoice(invoiceId: string) {
     y -= 20;
   }
   y -= 8; line();
-  for (const [label, amount] of [["قيمة المنتجات",order.subtotal],["الضريبة",order.tax_amount],["الخصم",-Number(order.discount_amount)],["التوصيل",order.delivery_fee],["الإجمالي",order.total_amount]] as [string,number][]) {
+  const totals: [string, number][] = [
+    ["قيمة المنتجات", order.subtotal],
+    ["الضريبة", order.tax_amount],
+    ["الخصم", -Number(order.discount_amount)],
+    ...(order.fulfillment_type === "global" ? [] : [["التوصيل", order.delivery_fee] as [string, number]]),
+    ["الإجمالي", order.total_amount],
+  ];
+  for (const [label, amount] of totals) {
     if (!amount && label !== "الإجمالي") continue;
     draw(page, font, label, 355, y, label === "الإجمالي" ? 13 : 11);
     draw(page, font, `${Number(amount).toFixed(2)} جنيه`, 455, y, label === "الإجمالي" ? 13 : 11, label === "الإجمالي" ? rgb(0.92,0.35,0.12) : rgb(0.1,0.13,0.16));

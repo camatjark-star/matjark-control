@@ -1,5 +1,5 @@
 begin;
-select plan(13);
+select plan(15);
 
 select ok(to_regclass('public.global_order_shipping_groups') is not null,
   'international shipping is snapshotted by parent order and origin country');
@@ -7,8 +7,8 @@ select has_column('public','global_fulfillments','origin_country_snapshot',
   'supplier origin country is fixed on each fulfillment');
 select ok(to_regprocedure('public.calculate_global_customer_shipping_fee(numeric,numeric)') is not null,
   'global customer shipping calculator is installed');
-select is(public.calculate_global_customer_shipping_fee(8,70),5.60::numeric,
-  '70 percent of 8 is charged as 5.60');
+select is(public.calculate_global_customer_shipping_fee(3+2+3,70),5.60::numeric,
+  'shipping amounts for products in one origin are summed before charging 70 percent');
 select is(public.calculate_global_customer_shipping_fee(0,70),0::numeric,
   'zero supplier shipping produces no customer charge');
 select throws_ok(
@@ -48,6 +48,12 @@ select ok(position('v_supplier_delivery_fee' in pg_get_functiondef(
   and position('delivery_fee=delivery_fee+v_global_delivery_total' in pg_get_functiondef(
   'public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure))>0,
   'origin-group fees are allocated without rounding overcharge and added to child payments and the parent invoice total');
+select ok(position('group by x.value->>''origin_country''' in pg_get_functiondef(
+  'public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure))>0,
+  'customer shipping is aggregated once per country of origin for the parent order');
+select ok(position('group by (x.value->>''supplier_id'')::uuid,x.value->>''origin_country''' in pg_get_functiondef(
+  'public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure))>0,
+  'supplier purchase fulfillment batches products by supplier and origin country');
 
 select * from finish();
 rollback;

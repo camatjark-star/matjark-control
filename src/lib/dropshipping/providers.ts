@@ -32,8 +32,8 @@ export const dropshippingProviders: Record<DropshippingProviderCode, ProviderDef
     code: "cj",
     nameAr: "CJdropshipping",
     readiness: "pending_credentials",
-    supportedCapabilities: ["search_products", "read_product", "read_variants", "read_inventory", "read_shipping_quote"],
-    explanationAr: "واجهة CJ API V2 الرسمية متاحة؛ يلزم حفظ API Key صالح واختبار الاتصال من لوحة الإدارة قبل تفعيل أي مزامنة.",
+    supportedCapabilities: ["search_products", "read_product", "read_variants", "read_inventory", "read_shipping_quote", "create_supplier_order"],
+    explanationAr: "تُنشأ طلبات المورد غير المدفوعة بعد اعتماد المسؤول فقط؛ يلزم اتصال CJ صالح، ويظل الدفع من رصيد CJ يدويًا.",
   },
   alibaba: {
     code: "alibaba",

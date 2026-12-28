@@ -148,27 +148,38 @@ export async function copyCjProductImages(imageUrls: string[]): Promise<{ ok: bo
   if (!urls.length) return { ok: false, message: "لا توجد صور لنسخها." };
   const admin = createAdminClient();
   if (!admin) return { ok: false, message: "خدمة التخزين الخادمية غير مهيأة." };
-  const copied: string[] = [];
+  const copied = new Array<string>(urls.length);
   try {
-    for (const raw of urls) {
-      const url = new URL(raw);
-      if (url.protocol !== "https:" || !(url.hostname === "cjdropshipping.com" || url.hostname.endsWith(".cjdropshipping.com")) || url.username || url.password) throw new Error("CJ_IMAGE_HOST_NOT_ALLOWED");
-      const response = await fetch(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000) });
-      if (!response.ok || Number(response.headers.get("content-length") ?? 0) > 8 * 1024 * 1024) throw new Error("CJ_IMAGE_RESPONSE_INVALID");
-      const bytes = await readBoundedImage(response, 8 * 1024 * 1024);
-      if (!bytes.length) throw new Error("CJ_IMAGE_TOO_LARGE");
-      const detectedType = await fileTypeFromBuffer(bytes);
-      if (!detectedType || !["image/jpeg", "image/png", "image/webp"].includes(detectedType.mime)) throw new Error("CJ_IMAGE_TYPE_INVALID");
-      const extension = detectedType.ext === "jpeg" ? "jpg" : detectedType.ext;
-      const contentType = detectedType.mime;
-      const path = `admin/global-imports/${randomUUID()}.${extension}`;
-      const { error } = await admin.storage.from("product-media").upload(path, bytes, { contentType, upsert: false, cacheControl: "31536000" });
-      if (error) throw new Error("CJ_IMAGE_STORAGE_FAILED");
-      copied.push(admin.storage.from("product-media").getPublicUrl(path).data.publicUrl);
-    }
+    let nextIndex = 0;
+    let failure: unknown = null;
+    const worker = async () => {
+      while (nextIndex < urls.length && failure === null) {
+        const index = nextIndex++;
+        try {
+          const url = new URL(urls[index]);
+          if (url.protocol !== "https:" || !(url.hostname === "cjdropshipping.com" || url.hostname.endsWith(".cjdropshipping.com")) || url.username || url.password) throw new Error("CJ_IMAGE_HOST_NOT_ALLOWED");
+          const response = await fetch(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000) });
+          if (!response.ok || Number(response.headers.get("content-length") ?? 0) > 8 * 1024 * 1024) throw new Error("CJ_IMAGE_RESPONSE_INVALID");
+          const bytes = await readBoundedImage(response, 8 * 1024 * 1024);
+          if (!bytes.length) throw new Error("CJ_IMAGE_TOO_LARGE");
+          const detectedType = await fileTypeFromBuffer(bytes);
+          if (!detectedType || !["image/jpeg", "image/png", "image/webp"].includes(detectedType.mime)) throw new Error("CJ_IMAGE_TYPE_INVALID");
+          const extension = detectedType.ext === "jpeg" ? "jpg" : detectedType.ext;
+          const path = `admin/global-imports/${randomUUID()}.${extension}`;
+          const { error } = await admin.storage.from("product-media").upload(path, bytes, { contentType: detectedType.mime, upsert: false, cacheControl: "31536000" });
+          if (error) throw new Error("CJ_IMAGE_STORAGE_FAILED");
+          copied[index] = admin.storage.from("product-media").getPublicUrl(path).data.publicUrl;
+        } catch (error) {
+          failure = error;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, urls.length) }, () => worker()));
+    if (failure) throw failure;
+    if (copied.some(value => !value)) throw new Error("CJ_IMAGE_COPY_INCOMPLETE");
     return { ok: true, message: `تم نسخ ${copied.length} صورة إلى مساحة صور المنتجات.`, urls: copied };
   } catch {
-    const paths = copied.map(value => value.split("/storage/v1/object/public/product-media/")[1]).filter(Boolean);
+    const paths = copied.filter(Boolean).map(value => value.split("/storage/v1/object/public/product-media/")[1]).filter(Boolean);
     if (paths.length) await admin.storage.from("product-media").remove(paths).catch(() => undefined);
     return { ok: false, message: "تعذر نسخ صور CJ. تحقق من مصدر الصور ومساحة التخزين ثم حاول مرة أخرى." };
   }
@@ -195,6 +206,128 @@ export async function getCjShippingQuote(input: { originCountry: string; destina
       return { name, costUsd, eta, ...(costUsd && name ? { proof: signCjShippingQuote({ originCountry: input.originCountry, destinationCountry: input.destinationCountry, variantId: input.variantId, warehouseId, warehouseName: String(selectedWarehouse.areaEn ?? warehouseId).slice(0, 100), stockQuantity: Number(selectedWarehouse.totalInventoryNum), method: name, costUsd }) } : {}) };
     }) };
   } catch (error) { return { ok: false, message: errorMessage(error), methods: [] }; }
+}
+
+export async function prepareCjVariantImportData(variantIds: string[]) {
+  await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
+  if (!Array.isArray(variantIds) || variantIds.length > 100
+    || variantIds.some(value => typeof value !== "string" || !value.trim() || value.trim().length > 200)) {
+    return { ok: false, message: "قائمة خيارات CJ غير صالحة.", variants: [] };
+  }
+  const ids = [...new Set(variantIds.map(value => value.trim()))];
+  if (!ids.length) return { ok: false, message: "قائمة خيارات CJ غير صالحة.", variants: [] };
+
+  try {
+    const auth = await getSession();
+    let credentialsToPersist = auth.changed ? auth.credentials : null;
+    const rememberCredentials = (credentials: typeof auth.credentials) => {
+      const nextExpiry = Date.parse(credentials.accessTokenExpiryDate ?? "") || 0;
+      const savedExpiry = Date.parse(credentialsToPersist?.accessTokenExpiryDate ?? "") || 0;
+      if (!credentialsToPersist || nextExpiry >= savedExpiry) credentialsToPersist = credentials;
+    };
+    const variants = new Array<{
+      variantId: string;
+      ok: boolean;
+      message: string;
+      warehouses: { id: string | null; countryCode: string; warehouse: string; quantity: number }[];
+      selectedWarehouseId: string | null;
+      shipping: {
+        name: string;
+        costUsd: string;
+        eta: string;
+        proof: ReturnType<typeof signCjShippingQuote>;
+      } | null;
+    }>(ids.length);
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < ids.length) {
+        const index = nextIndex++;
+        const variantId = ids[index];
+        try {
+          const inventory = await cjAdapter.inventory(auth.credentials, variantId);
+          if (inventory.tokenChanged) rememberCredentials(inventory.credentials);
+          const warehouses = inventory.inventory.slice(0, 30).map(row => ({
+            id: row.areaId == null ? null : String(row.areaId).slice(0, 40),
+            countryCode: String(row.countryCode ?? "").toUpperCase(),
+            warehouse: String(row.areaEn ?? row.areaId ?? "").slice(0, 100),
+            quantity: Math.max(0, Number(row.totalInventoryNum ?? 0) || 0),
+          }));
+          const eligibleWarehouses = warehouses.filter(warehouse => warehouse.id && /^[A-Z]{2}$/.test(warehouse.countryCode));
+          const selectedWarehouse = eligibleWarehouses.find(warehouse => warehouse.quantity > 0) ?? eligibleWarehouses[0];
+          let shipping: {
+            name: string;
+            costUsd: string;
+            eta: string;
+            proof: ReturnType<typeof signCjShippingQuote>;
+          } | null = null;
+          let message = "تم التحقق من المخزون والشحن.";
+
+          if (selectedWarehouse?.id && selectedWarehouse.quantity > 0) {
+            try {
+              const quote = await cjAdapter.shipping(inventory.credentials, {
+                originCountry: selectedWarehouse.countryCode,
+                destinationCountry: "EG",
+                variantId,
+                warehouseId: selectedWarehouse.id,
+                quantity: 1,
+              });
+              if (quote.tokenChanged) rememberCredentials(quote.credentials);
+              const lowest = quote.methods
+                .map(method => ({
+                  name: String(method.logisticName ?? "").slice(0, 120),
+                  costUsd: method.logisticPrice === undefined ? null : String(method.logisticPrice),
+                  eta: String(method.logisticAging ?? "").slice(0, 40),
+                }))
+                .filter(method => method.costUsd !== null)
+                .sort((left, right) => Number(left.costUsd) - Number(right.costUsd))[0];
+              if (lowest?.costUsd && lowest.name) {
+                shipping = {
+                  ...lowest,
+                  costUsd: lowest.costUsd,
+                  proof: signCjShippingQuote({
+                    originCountry: selectedWarehouse.countryCode,
+                    destinationCountry: "EG",
+                    variantId,
+                    warehouseId: selectedWarehouse.id,
+                    warehouseName: selectedWarehouse.warehouse,
+                    stockQuantity: selectedWarehouse.quantity,
+                    method: lowest.name,
+                    costUsd: lowest.costUsd,
+                  }),
+                };
+              }
+            } catch (error) {
+              message = errorMessage(error);
+            }
+          }
+
+          variants[index] = {
+            variantId,
+            ok: true,
+            message,
+            warehouses,
+            selectedWarehouseId: selectedWarehouse?.id ?? null,
+            shipping,
+          };
+        } catch (error) {
+          variants[index] = {
+            variantId,
+            ok: false,
+            message: errorMessage(error),
+            warehouses: [],
+            selectedWarehouseId: null,
+            shipping: null,
+          };
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(3, ids.length) }, () => worker()));
+    if (credentialsToPersist) await persistCjCredentials(credentialsToPersist);
+    return { ok: true, message: "تم التحقق من خيارات CJ.", variants };
+  } catch (error) {
+    return { ok: false, message: errorMessage(error), variants: [] };
+  }
 }
 
 export async function refreshCjVariantInventory(variantId: string) {

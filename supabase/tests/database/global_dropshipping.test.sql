@@ -1,5 +1,5 @@
 begin;
-select plan(94);
+select plan(103);
 
 select ok(to_regclass('public.global_dropship_providers') is not null,'provider registry exists');
 select ok(to_regclass('public.global_provider_credentials') is not null,'encrypted provider credential store exists');
@@ -8,6 +8,28 @@ select ok(to_regclass('public.global_product_sources') is not null,'global sourc
 select ok(to_regclass('public.global_price_rules') is not null,'global price rules exist');
 select ok(to_regclass('public.global_import_jobs') is not null,'global import audit exists');
 select ok(to_regclass('public.global_fulfillments') is not null,'supplier fulfillment records exist');
+select ok(to_regclass('public.global_supplier_order_submissions') is not null,'external supplier order ids use a separate protected table');
+select ok((select relrowsecurity from pg_class where oid='public.global_supplier_order_submissions'::regclass),'supplier order ids are protected by RLS');
+select ok(has_table_privilege('authenticated','public.global_supplier_order_submissions','select')
+  and not has_table_privilege('anon','public.global_supplier_order_submissions','select')
+  and exists(select 1 from pg_policies where schemaname='public' and tablename='global_supplier_order_submissions'
+    and policyname='global_supplier_order_submissions_admin_read'),
+  'supplier order ids are readable only through the admin-scoped RLS policy');
+select ok(to_regclass('public.global_supplier_order_submissions_provider_id_external_order_id_key') is not null,'provider order ids are unique per provider');
+select ok(has_function_privilege('authenticated','public.record_global_cj_order_submission(uuid,text)','execute')
+  and not has_function_privilege('anon','public.record_global_cj_order_submission(uuid,text)','execute'),
+  'recording a CJ submission requires an authenticated order manager');
+select ok(position('purchase_approved' in pg_get_functiondef('public.record_global_cj_order_submission(uuid,text)'::regprocedure))>0
+  and position('provider_id' in pg_get_functiondef('public.record_global_cj_order_submission(uuid,text)'::regprocedure))>0,
+  'CJ submissions are recorded only for approved CJ fulfillments');
+select ok(to_regprocedure('public.update_global_product_pricing_and_supply_costs(uuid,numeric,numeric,numeric,numeric,text)') is not null,
+  'unified global supply and selling-price editor RPC exists');
+select ok(has_function_privilege('authenticated','public.update_global_product_pricing_and_supply_costs(uuid,numeric,numeric,numeric,numeric,text)','execute')
+  and not has_function_privilege('anon','public.update_global_product_pricing_and_supply_costs(uuid,numeric,numeric,numeric,numeric,text)','execute'),
+  'the unified price editor RPC is available only to authenticated catalog managers');
+select ok(position('price_delta' in lower(pg_get_functiondef('public.update_global_product_pricing_and_supply_costs(uuid,numeric,numeric,numeric,numeric,text)'::regprocedure)))>0
+  and position('global_product_prices' in lower(pg_get_functiondef('public.update_global_product_pricing_and_supply_costs(uuid,numeric,numeric,numeric,numeric,text)'::regprocedure)))>0,
+  'price edits update option deltas and append a price history record');
 select ok(to_regclass('public.global_shipment_events') is not null,'international shipment events exist');
 select ok(to_regclass('public.global_financial_entries') is not null,'global financial ledger exists');
 select ok(to_regclass('public.global_background_jobs') is not null,'retryable global work queue exists');

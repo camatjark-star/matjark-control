@@ -17,7 +17,9 @@ test("control OAuth callback is exact and has no extra query", async () => {
   assert.equal(callback.hash, "");
   assert.equal(callback.origin, process.env.NODE_ENV === "production"
     ? "https://control.matjark.store"
-    : "http://localhost:3001");
+    : "http://localhost:3000");
+  const adminCallback = new URL(getControlCallbackUrl("/admin/dropshipping"));
+  assert.equal(adminCallback.searchParams.get("next"), "/admin/dropshipping");
 });
 
 test("post-auth routing separates admin, merchant, customer and driver roles", async () => {

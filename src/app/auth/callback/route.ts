@@ -11,7 +11,9 @@ export async function GET(request: NextRequest) {
   const requestedDestination = safeAuthDestination(next, "/account");
 
   if (!code || searchParams.has("error")) {
-  return NextResponse.redirect(new URL("/login?auth=google_failed", appOrigins.control));
+    const providerError = searchParams.get("error")?.trim() || (code ? "" : "missing_code");
+    console.error("Google OAuth callback was rejected before session exchange.", { providerError });
+    return NextResponse.redirect(new URL("/login?auth=google_failed", appOrigins.control));
   }
 
   try {

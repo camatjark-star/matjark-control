@@ -40,6 +40,19 @@ export type GlobalPriceResult = {
   lossApproved: boolean;
 };
 
+export type GlobalSupplyEditPreviewInput = GlobalLandedCostInput & {
+  profitPercent: DecimalInput;
+  salePriceEgp: DecimalInput;
+  editedField: "cost" | "profit" | "sale_price";
+};
+
+export type GlobalSupplyEditPreview = {
+  landedCostEgp: string;
+  salePriceEgp: string;
+  expectedProfitEgp: string;
+  profitPercent: string;
+};
+
 function scaled(value: DecimalInput | undefined, fallback = "0"): bigint {
   const raw = String(value ?? fallback).trim();
   if (!/^-?\d+(?:\.\d+)?$/.test(raw)) throw new Error("INVALID_DECIMAL");
@@ -74,6 +87,18 @@ function money(value: bigint) {
   const whole = absolute / SCALE;
   const cents = (absolute % SCALE) / CENT;
   return `${negative ? "-" : ""}${whole}.${cents.toString().padStart(2, "0")}`;
+}
+
+function percent(value: bigint) {
+  const precision = SCALE / 10_000n;
+  const rounded = value >= 0n
+    ? ((value + precision / 2n) / precision) * precision
+    : ((value - precision / 2n) / precision) * precision;
+  const negative = rounded < 0n;
+  const absolute = negative ? -rounded : rounded;
+  const whole = absolute / SCALE;
+  const fraction = (absolute % SCALE) / precision;
+  return `${negative ? "-" : ""}${whole}.${fraction.toString().padStart(4, "0")}`;
 }
 
 const scopeRank: Record<GlobalPriceRule["scope"], number> = {
@@ -139,5 +164,43 @@ export function calculateGlobalSellingPrice(input: GlobalLandedCostInput, rule: 
     expectedProfitEgp: money(expectedProfit),
     ruleScope: rule.scope,
     lossApproved,
+  };
+}
+
+export function calculateGlobalSupplyEditPreview(input: GlobalSupplyEditPreviewInput): GlobalSupplyEditPreview {
+  const product = scaled(input.supplierProductCost);
+  const shipping = scaled(input.internationalShipping);
+  const fx = scaled(input.exchangeRateToEgp);
+  if (product < 0n || shipping < 0n || fx <= 0n) throw new Error("INVALID_COST_INPUT");
+
+  const landed = multiply(product + shipping, fx)
+    + scaled(input.customsAndImportFeesEgp)
+    + scaled(input.paymentFeesEgp)
+    + scaled(input.localDeliveryCostEgp)
+    + scaled(input.otherCostsEgp);
+  if (landed < 0n) throw new Error("INVALID_LANDED_COST");
+
+  let sale: bigint;
+  if (input.editedField === "sale_price") {
+    sale = roundToCents(scaled(input.salePriceEgp));
+    if (sale <= 0n) throw new Error("INVALID_SALE_PRICE");
+  } else {
+    const percentage = scaled(input.profitPercent);
+    if (percentage <= -scaled("100")) throw new Error("INVALID_PROFIT_PERCENT");
+    sale = landed === 0n
+      ? roundToCents(scaled(input.salePriceEgp))
+      : roundToCents(landed + divide(multiply(landed, percentage), scaled("100")));
+    if (sale <= 0n) throw new Error("INVALID_SALE_PRICE");
+  }
+
+  const expectedProfit = sale - landed;
+  const effectivePercentage = landed === 0n
+    ? 0n
+    : divide(multiply(expectedProfit, scaled("100")), landed);
+  return {
+    landedCostEgp: money(landed),
+    salePriceEgp: money(sale),
+    expectedProfitEgp: money(expectedProfit),
+    profitPercent: percent(effectivePercentage),
   };
 }

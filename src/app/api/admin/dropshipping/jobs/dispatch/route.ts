@@ -52,7 +52,7 @@ export async function POST(request: Request) {
     const errorCode = !provider || !capability
       ? "job_input_not_supported"
       : hasProviderCapability(provider, capability)
-        ? "provider_adapter_not_implemented"
+        ? "job_worker_not_implemented"
         : "provider_capability_not_approved";
 
     // A queue claim is never treated as provider success. This endpoint only

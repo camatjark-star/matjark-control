@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowRight, PackagePlus } from "lucide-react";
 import { requireAdminPermission } from "@/lib/auth";
 import { localized, safeRemoteImage } from "@/lib/marketplace";
+import { GlobalProductStatusForm } from "@/components/admin/dropshipping-forms";
 
 export const dynamic = "force-dynamic";
 
@@ -95,7 +96,7 @@ export default async function GlobalDropshippingProductsPage({ searchParams }: {
             <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs"><span>تكلفة المورد: <b dir="ltr">{row.supplier_currency} {Number(row.supplier_cost).toFixed(2)}</b></span><span>سعر البيع: <b>{effectivePrice.toFixed(2)} EGP</b></span><span>الربح المتوقع: <b>{(effectivePrice - Number(row.landed_cost_snapshot)).toFixed(2)} EGP</b></span><span>المخزون: <b>{row.synced_stock}</b></span></div>
             <p className="mt-1 text-[10px] text-[var(--muted)]">متجر التصنيف: {globalStore?.categoryName ? localized(globalStore.categoryName as never) : "غير معيّن"} · {product?.is_available ? "ظاهر للمتجر" : "غير منشور"} · استيراد {new Date(row.created_at).toLocaleDateString("ar-EG")}</p>
           </div>
-          <div className="grid gap-2 sm:min-w-36"><Link href={`/admin/dropshipping/products/${row.product_id}`} className="inline-flex min-h-10 items-center justify-center rounded-lg border border-[var(--line)] px-3 text-xs font-bold">مراجعة التفاصيل</Link>{globalStore?.id ? <Link href={`/admin/dropshipping/stores/${globalStore.id}`} className="inline-flex min-h-9 items-center justify-center rounded-lg px-3 text-[11px] font-bold text-[var(--muted)]">فتح متجر التصنيف</Link> : null}</div>
+          <div className="grid gap-2 sm:min-w-40"><GlobalProductStatusForm productId={row.product_id} currentStatus={row.source_status}/><Link href={`/admin/dropshipping/products/${row.product_id}`} className="inline-flex min-h-10 items-center justify-center rounded-lg border border-[var(--line)] px-3 text-xs font-bold">مراجعة التفاصيل</Link>{globalStore?.id ? <Link href={`/admin/dropshipping/stores/${globalStore.id}`} className="inline-flex min-h-9 items-center justify-center rounded-lg px-3 text-[11px] font-bold text-[var(--muted)]">فتح متجر التصنيف</Link> : null}</div>
         </article>;
       })}</div>
       <footer className="flex items-center justify-between gap-3 text-xs"><span>{total} منتج · الصفحة {safePage} من {totalPages}</span><div className="flex gap-2"><Link aria-disabled={safePage <= 1} href={href(status, Math.max(1, safePage - 1))} className={`rounded-lg border border-[var(--line)] px-3 py-2 font-bold ${safePage <= 1 ? "pointer-events-none opacity-40" : ""}`}>السابق</Link><Link aria-disabled={safePage >= totalPages} href={href(status, Math.min(totalPages, safePage + 1))} className={`rounded-lg border border-[var(--line)] px-3 py-2 font-bold ${safePage >= totalPages ? "pointer-events-none opacity-40" : ""}`}>التالي</Link></div></footer>

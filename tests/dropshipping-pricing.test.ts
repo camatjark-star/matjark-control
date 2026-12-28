@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateGlobalSellingPrice, resolveGlobalPriceRule, type GlobalPriceRule } from "../src/lib/dropshipping/pricing";
+import { calculateGlobalSellingPrice, calculateGlobalSupplyEditPreview, resolveGlobalPriceRule, type GlobalPriceRule } from "../src/lib/dropshipping/pricing";
 import { dropshippingProviders, hasProviderCapability, providerStatusLabel } from "../src/lib/dropshipping/providers";
 
 test("calculates landed cost and percentage profit using decimal arithmetic", () => {
@@ -47,8 +47,50 @@ test("resolves the most specific configured rule before provider and global rule
   assert.equal(resolveGlobalPriceRule(rules, { productId: "product-1", supplierId: "supplier-1", providerCode: "alibaba" })?.scope, "product");
 });
 
-test("does not advertise provider capabilities before official access is enabled", () => {
+test("only advertises supplier-order submission for an implemented official endpoint", () => {
+  assert.equal(hasProviderCapability("cj", "create_supplier_order"), true);
   assert.equal(hasProviderCapability("aliexpress", "create_supplier_order"), false);
   assert.equal(dropshippingProviders.aliexpress.readiness, "unsupported_current_api");
+  assert.equal(dropshippingProviders.cj.readiness, "pending_credentials");
   assert.equal(providerStatusLabel(dropshippingProviders.dsers.readiness), "بانتظار اعتماد المنصة");
+});
+
+test("supply editor recalculates sale price from changed costs and profit percent", () => {
+  const preview = calculateGlobalSupplyEditPreview({
+    supplierProductCost: "24.66",
+    internationalShipping: "139.5",
+    exchangeRateToEgp: "50",
+    profitPercent: "10",
+    salePriceEgp: "8208",
+    editedField: "cost",
+  });
+  assert.deepEqual(preview, {
+    landedCostEgp: "8208.00",
+    salePriceEgp: "9028.80",
+    expectedProfitEgp: "820.80",
+    profitPercent: "10.0000",
+  });
+  const fxChanged = calculateGlobalSupplyEditPreview({
+    supplierProductCost: "24.66",
+    internationalShipping: "139.5",
+    exchangeRateToEgp: "60",
+    profitPercent: "10",
+    salePriceEgp: "9028.80",
+    editedField: "cost",
+  });
+  assert.equal(fxChanged.landedCostEgp, "9849.60");
+  assert.equal(fxChanged.salePriceEgp, "10834.56");
+});
+
+test("supply editor recalculates the profit percent when sale price is changed", () => {
+  const preview = calculateGlobalSupplyEditPreview({
+    supplierProductCost: "24.66",
+    internationalShipping: "139.5",
+    exchangeRateToEgp: "50",
+    profitPercent: "10",
+    salePriceEgp: "9028.80",
+    editedField: "sale_price",
+  });
+  assert.equal(preview.profitPercent, "10.0000");
+  assert.equal(preview.expectedProfitEgp, "820.80");
 });
