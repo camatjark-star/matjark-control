@@ -744,6 +744,105 @@ export async function updateGlobalProductSupplyCosts(form: FormData) {
   return { ok: true, message: "تم تحديث التكلفة الواصلة وسعر البيع والربح لجميع الخيارات وحفظ سجل جديد للسعر." };
 }
 
+export async function syncGlobalSupplierPrice(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
+  const productId = text(form, "product_id", 40);
+  if (!/^[0-9a-f-]{36}$/i.test(productId)) {
+    return { ok: false, message: "معرّف المنتج غير صالح." };
+  }
+
+  const { data: source, error: sourceError } = await db
+    .from("global_product_sources")
+    .select("provider_id,external_product_id,source_variants")
+    .eq("product_id", productId)
+    .maybeSingle();
+  if (sourceError || !source) {
+    return { ok: false, message: "تعذر تحميل مصدر المنتج للمزامنة." };
+  }
+  if (source.provider_id !== "cj") {
+    return { ok: false, message: "المزامنة التلقائية للسعر متاحة حاليًا للمورد المتصل رسميًا عبر CJ فقط." };
+  }
+
+  try {
+    const stored = await readCjCredentials();
+    if (!stored) throw new Error("CJ_CREDENTIALS_MISSING");
+    const auth = await ensureCjAccessToken(stored);
+    const verifiedProduct = await getCjProduct(auth.token, source.external_product_id);
+    if (auth.changed) await persistCjCredentials(auth.credentials);
+    if (String(verifiedProduct.pid ?? "") !== source.external_product_id
+      || !Array.isArray(verifiedProduct.variants)
+      || !verifiedProduct.variants.length) {
+      throw new Error("CJ_SOURCE_PRODUCT_CHANGED");
+    }
+
+    const sourceVariants = Array.isArray(source.source_variants) ? source.source_variants : [];
+    const cjVariants = new Map(
+      verifiedProduct.variants
+        .flatMap(variant => variant.vid ? [[String(variant.vid), variant] as const] : []),
+    );
+    const variantCosts: Array<{ external_variant_id: string; supplier_cost: string }> = [];
+    let lowestCost: number | null = null;
+    for (const [index, sourceVariantValue] of sourceVariants.entries()) {
+      const sourceVariant = sourceVariantValue && typeof sourceVariantValue === "object"
+        ? sourceVariantValue as Record<string, unknown>
+        : null;
+      const externalVariantId = String(sourceVariant?.source_variant_id ?? "").trim();
+      const cjVariant = cjVariants.get(externalVariantId);
+      if (!externalVariantId || !cjVariant) continue;
+      const supplierCost = Number(cjVariant.variantSellPrice);
+      if (!Number.isFinite(supplierCost) || supplierCost < 0) continue;
+      lowestCost = lowestCost === null ? supplierCost : Math.min(lowestCost, supplierCost);
+      variantCosts.push({
+        external_variant_id: externalVariantId,
+        supplier_cost: supplierCost.toFixed(8),
+      });
+    }
+    if (!variantCosts.length || lowestCost === null) {
+      throw new Error("CJ_SOURCE_VARIANTS_CHANGED");
+    }
+
+    const { error } = await db.rpc("sync_global_supplier_prices", {
+      p_product_id: productId,
+      p_supplier_cost: lowestCost.toFixed(8),
+      p_variant_supplier_costs: variantCosts,
+    });
+    if (error) {
+      console.error("matjark_supplier_price_sync", JSON.stringify({
+        operation: "sync_global_supplier_price",
+        provider: "cj",
+        dbCode: error.code,
+      }));
+      return {
+        ok: false,
+        message: error.code === "23514"
+          ? "تغير سعر المورد لكن نسبة الربح الحالية تجعل البيع أقل من التكلفة. راجع نسبة الربح أو اعتمد الخسارة بقرار موثق."
+          : error.code === "PGRST202"
+            ? "Migration 0125 غير مطبقة؛ يلزم تطبيق مزامنة سعر المورد أولًا."
+            : "تعذر حفظ مزامنة سعر المورد في قاعدة البيانات.",
+      };
+    }
+
+    revalidatePath("/admin/dropshipping/products");
+    revalidatePath(`/admin/dropshipping/products/${productId}`);
+    revalidatePath("/admin/dropshipping/stores");
+    revalidatePath("/api/global-products");
+    revalidatePath("/api/global-stores");
+    return { ok: true, message: "تغيرت تكلفة المورد في المتجر، وأُعيد حساب سعر البيع مع الحفاظ على نسبة الربح المضافة." };
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "";
+    if (code === "CJ_CREDENTIALS_MISSING") {
+      return { ok: false, message: "بيانات CJ غير محفوظة. اختبر اتصال المورد أولًا." };
+    }
+    if (code === "CJ_SOURCE_VARIANTS_CHANGED") {
+      return { ok: false, message: "تغيرت خيارات المنتج لدى CJ ولم تُطابق النسخة المستوردة؛ راجع الخيارات وأعد الاستيراد." };
+    }
+    if (code === "CJ_SOURCE_PRODUCT_CHANGED") {
+      return { ok: false, message: "لم تعد بيانات المنتج المصدر متاحة لدى CJ أو تغير معرّف المنتج." };
+    }
+    return { ok: false, message: "تعذر مزامنة سعر المورد من CJ الآن." };
+  }
+}
+
 export async function reviewGlobalPurchase(form: FormData) {
   const { db } = await requireAdminPermission("orders.manage", "/admin/dropshipping/orders");
   const id = text(form, "fulfillment_id", 40);

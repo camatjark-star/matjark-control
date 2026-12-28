@@ -6,6 +6,7 @@ import {
   createGlobalProduct, createGlobalSupplier, recordGlobalFinancialEntry, recordManualGlobalPurchase, saveGlobalPriceRule,
   reviewGlobalPurchase, retryGlobalSupplierOrderSubmission, saveGlobalProviderCredentials, saveGlobalShippingChargeRate, setGlobalProductStatus, updateGlobalProductPresentation,
   setGlobalCategoryStoreStatus, updateGlobalProductSupplyCosts,
+  syncGlobalSupplierPrice,
   updateGlobalTracking, retryGlobalJob, setGlobalSupplierStatus, testAliExpressProviderConnection, disconnectAliExpressProvider, testPendingProviderConnection, disconnectPendingProvider,
 } from "@/app/admin/dropshipping/actions";
 import { createClient } from "@/lib/supabase/browser";
@@ -531,6 +532,27 @@ function localizedField(value: unknown, language: "ar" | "en") {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "";
   const fieldValue = (value as Record<string, unknown>)[language];
   return typeof fieldValue === "string" ? fieldValue : "";
+}
+
+export function SyncGlobalSupplierPriceForm({
+  productId,
+  providerId,
+}: {
+  productId: string;
+  providerId: string;
+}) {
+  const [state, action, pending] = useFormAction(syncGlobalSupplierPrice);
+  return <form action={action} className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] p-3">
+    <input type="hidden" name="product_id" value={productId}/>
+    <div>
+      <p className="text-xs font-black">مزامنة سعر المورد</p>
+      <p className="mt-1 text-[11px] text-[var(--muted)]">تحديث أسعار المورد وإعادة حساب سعر البيع مع الحفاظ على نسبة الربح المضافة.</p>
+    </div>
+    <button disabled={pending || providerId !== "cj"} className="min-h-10 rounded-lg border border-[var(--brand-orange)] px-3 text-xs font-bold text-[var(--brand-orange)] disabled:cursor-not-allowed disabled:opacity-50">
+      {pending ? "جارٍ المزامنة…" : providerId === "cj" ? "مزامنة السعر الآن" : "المزامنة غير متاحة للمورد"}
+    </button>
+    <div className="w-full"><ActionState state={state}/></div>
+  </form>;
 }
 
 export function GlobalProductSupplyCostForm({
