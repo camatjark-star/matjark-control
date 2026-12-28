@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { NextResponse } from "next/server";
 import { safeAuthDestination } from "../src/lib/auth-redirect";
+import { copyResponseCookies } from "../src/lib/supabase/response-cookies";
 
 test("safeAuthDestination accepts only local paths", () => {
   assert.equal(safeAuthDestination("/admin/dropshipping", "/account"), "/admin/dropshipping");
@@ -31,4 +33,20 @@ test("post-auth routing separates admin, merchant, customer and driver roles", a
   assert.match(getPostAuthDestination("customer", "/admin"), /\/store$/);
   assert.equal(getPostAuthDestination("driver", "/admin"), "http://localhost:3002");
   assert.match(getPostAuthDestination("guest", "/admin"), /\/store$/);
+});
+
+test("auth cookies survive response recreation and redirects", () => {
+  const refreshed = NextResponse.next();
+  refreshed.cookies.set("sb-session", "rotated-token", {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    secure: true,
+  });
+  const recreated = copyResponseCookies(refreshed, NextResponse.next());
+  const redirected = copyResponseCookies(recreated, NextResponse.redirect("https://control.matjark.store/login"));
+
+  assert.equal(redirected.cookies.get("sb-session")?.value, "rotated-token");
+  assert.equal(redirected.cookies.get("sb-session")?.httpOnly, true);
+  assert.equal(redirected.cookies.get("sb-session")?.secure, true);
 });

@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { createSupabaseFetchTracker } from "@/lib/performance-diagnostics";
-import { getPostAuthDestination } from "@/lib/app-origins";
+import { copyResponseCookies } from "@/lib/supabase/response-cookies";
 
 export async function proxy(request: NextRequest) {
   const startedAt = performance.now();
@@ -40,7 +40,7 @@ export async function proxy(request: NextRequest) {
       setAll(cookiesToSet) {
         if (!diagnosticsEnabled) {
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          response = NextResponse.next({ request });
+          response = copyResponseCookies(response, NextResponse.next({ request }));
           cookiesToSet.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
           return;
         }
@@ -49,7 +49,7 @@ export async function proxy(request: NextRequest) {
         cookieMetrics.writtenCookies += cookiesToSet.length;
         try {
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          response = NextResponse.next({ request });
+          response = copyResponseCookies(response, NextResponse.next({ request }));
           cookiesToSet.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
         } finally {
           cookieMetrics.writeMs += performance.now() - cookieStartedAt;
@@ -63,6 +63,9 @@ export async function proxy(request: NextRequest) {
   const { data, error } = await supabase.auth.getClaims();
   const authDurationMs = diagnosticsEnabled ? performance.now() - authStartedAt : 0;
   const finish = (nextResponse: NextResponse, decision: "continue" | "login" | "auth-unavailable" | "setup") => {
+    if (nextResponse !== response) {
+      nextResponse = copyResponseCookies(response, nextResponse);
+    }
     if (!diagnosticsEnabled || !fetchTracker) return nextResponse;
     const proxyDurationMs = performance.now() - startedAt;
     const redirectDecisionMs = performance.now() - decisionStartedAt;
@@ -128,28 +131,6 @@ export async function proxy(request: NextRequest) {
     const login = new URL("/login", request.url);
     login.searchParams.set("next", request.nextUrl.pathname);
     return finish(NextResponse.redirect(login), "login");
-  }
-  if (request.nextUrl.pathname === "/admin" || request.nextUrl.pathname.startsWith("/admin/")) {
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("role,is_active")
-      .eq("id", userId)
-      .maybeSingle();
-    if (profileError || !profile?.is_active || !["admin", "super_admin"].includes(String(profile.role))) {
-      const destination = getPostAuthDestination(profile?.role ? String(profile.role) : null, null);
-      return finish(NextResponse.redirect(destination.startsWith("http") ? new URL(destination) : new URL(destination, request.url)), "continue");
-    }
-  }
-  if (request.nextUrl.pathname === "/merchant" || request.nextUrl.pathname.startsWith("/merchant/")) {
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("role,is_active")
-      .eq("id", userId)
-      .maybeSingle();
-    if (profileError || !profile?.is_active || profile.role !== "vendor") {
-      const destination = getPostAuthDestination(profile?.role ? String(profile.role) : null, null);
-      return finish(NextResponse.redirect(destination.startsWith("http") ? new URL(destination) : new URL(destination, request.url)), "continue");
-    }
   }
   return finish(response, "continue");
 }
