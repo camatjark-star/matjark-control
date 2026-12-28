@@ -97,7 +97,7 @@ begin
       limit 1;
     if v_variant_cost<0 then
       v_variant_cost:=coalesce(nullif(v_variant_snapshot->>'supplier_cost','')::numeric,p_supplier_cost);
-    end;
+    end if;
     v_landed:=round((v_variant_cost+v_source.international_shipping_cost)*v_source.fx_rate+
       coalesce(nullif(v_variant_snapshot->>'known_fees','')::numeric,v_source.known_fees),2);
     v_variant_sale:=round(v_landed*(1+greatest(v_margin,0)/100),2);
