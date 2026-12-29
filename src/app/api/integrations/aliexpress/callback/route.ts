@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { encryptProviderSecret } from "@/lib/dropshipping/secret-vault";
-import { exchangeAliExpressCode, hashOAuthValue, safeEqualHex } from "@/lib/integrations/aliexpress/auth";
+import { aliExpressOAuthCookieOptions, exchangeAliExpressCode, hashOAuthValue, safeEqualHex } from "@/lib/integrations/aliexpress/auth";
 import { AliExpressIntegrationError } from "@/lib/integrations/aliexpress/errors";
 
 export const runtime = "nodejs";
@@ -14,32 +14,54 @@ export async function GET(request: NextRequest) {
   const state = url.searchParams.get("state")?.trim();
   const oauthError = url.searchParams.get("error")?.trim();
   const redirect = (result: string) => NextResponse.redirect(new URL(`/admin/dropshipping?integration=${result}`, request.url));
-  if (!state || !code) return redirect(oauthError ? "provider-denied" : "invalid-request");
+  const clearOAuthCookies = (response: NextResponse) => {
+    const options = aliExpressOAuthCookieOptions(request.url);
+    response.cookies.set("aliexpress_oauth_state", "", { ...options, maxAge: 0 });
+    response.cookies.set("aliexpress_oauth_nonce", "", { ...options, maxAge: 0 });
+    return response;
+  };
+  if (!state || !code) return clearOAuthCookies(redirect(oauthError ? "provider-denied" : "invalid-request"));
   const cookieState = request.cookies.get("aliexpress_oauth_state")?.value;
   const cookieNonce = request.cookies.get("aliexpress_oauth_nonce")?.value;
-  if (!cookieState || !cookieNonce || !safeEqualHex(hashOAuthValue(state), hashOAuthValue(cookieState))) return redirect("state-mismatch");
+  if (!cookieState || !cookieNonce || !safeEqualHex(hashOAuthValue(state), hashOAuthValue(cookieState))) return clearOAuthCookies(redirect("state-mismatch"));
 
-  const db = await createClient();
-  const { data: { user } } = await db.auth.getUser();
-  if (!user) return redirect("session-required");
-  const { data: profile } = await db.from("profiles").select("role,is_active").eq("id", user.id).maybeSingle();
-  if (!profile?.is_active || !["admin", "super_admin"].includes(profile.role)) return redirect("session-denied");
-  if (profile.role !== "super_admin") {
-    const { data: allowed } = await db.rpc("has_staff_permission", { p_permission: "catalog.manage" });
-    if (allowed !== true) return redirect("session-denied");
-  }
   const admin = createAdminClient();
-  if (!admin) return redirect("service-unavailable");
+  if (!admin) return clearOAuthCookies(redirect("service-unavailable"));
   const stateHash = hashOAuthValue(state);
   const { data: pending } = await admin.from("global_supplier_oauth_states")
     .select("id,initiated_by,nonce_hash,expires_at,consumed_at")
     .eq("provider_id", "aliexpress").eq("state_hash", stateHash).maybeSingle();
-  if (!pending || pending.initiated_by !== user.id || pending.consumed_at || !safeEqualHex(pending.nonce_hash, hashOAuthValue(cookieNonce)) || new Date(pending.expires_at).getTime() < Date.now()) {
-    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "failure", metadata: { reason: "state_invalid" } });
-    return redirect("state-invalid");
+  if (!pending || pending.consumed_at || !safeEqualHex(pending.nonce_hash, hashOAuthValue(cookieNonce)) || new Date(pending.expires_at).getTime() < Date.now()) {
+    return clearOAuthCookies(redirect("state-invalid"));
   }
-  const { error: consumeError } = await admin.from("global_supplier_oauth_states").update({ consumed_at: new Date().toISOString() }).eq("id", pending.id).is("consumed_at", null);
-  if (consumeError) return redirect("state-consume-error");
+
+  const db = await createClient();
+  const { data: { user } } = await db.auth.getUser();
+  if (user && user.id !== pending.initiated_by) return clearOAuthCookies(redirect("session-denied"));
+  let authorized = false;
+  if (user) {
+    const { data: profile } = await db.from("profiles").select("role,is_active").eq("id", user.id).maybeSingle();
+    authorized = Boolean(profile?.is_active && ["admin", "super_admin"].includes(profile.role));
+    if (authorized && profile?.role !== "super_admin") {
+      const { data: allowed } = await db.rpc("has_staff_permission", { p_permission: "catalog.manage" });
+      authorized = allowed === true;
+    }
+  } else {
+    const { data: profile, error: profileError } = await admin.from("profiles")
+      .select("role,is_active,staff_permissions_enforced").eq("id", pending.initiated_by).maybeSingle();
+    authorized = Boolean(!profileError && profile?.is_active && ["admin", "super_admin"].includes(profile.role));
+    if (authorized && profile?.role === "admin" && profile.staff_permissions_enforced) {
+      const { data: grant, error: grantError } = await admin.from("staff_permission_grants")
+        .select("profile_id").eq("profile_id", pending.initiated_by).eq("permission_key", "catalog.manage").maybeSingle();
+      authorized = Boolean(!grantError && grant);
+    }
+  }
+  if (!authorized) return clearOAuthCookies(redirect("session-denied"));
+  const actorId = pending.initiated_by;
+  const { data: consumed, error: consumeError } = await admin.from("global_supplier_oauth_states")
+    .update({ consumed_at: new Date().toISOString() }).eq("id", pending.id).is("consumed_at", null)
+    .select("id").maybeSingle();
+  if (consumeError || !consumed) return clearOAuthCookies(redirect("state-consume-error"));
 
   try {
     const credentials = await exchangeAliExpressCode(code);
@@ -56,8 +78,8 @@ export async function GET(request: NextRequest) {
       refresh_expires_at: credentials.refreshTokenExpiresAt,
       metadata: {},
       deleted_at: null,
-      created_by: user.id,
-      updated_by: user.id,
+      created_by: actorId,
+      updated_by: actorId,
       updated_at: new Date().toISOString(),
     };
     const { data: existingAccount } = await admin.from("global_supplier_accounts").select("id").eq("provider_id", "aliexpress").is("deleted_at", null).order("updated_at", { ascending: false }).limit(1).maybeSingle();
@@ -67,11 +89,11 @@ export async function GET(request: NextRequest) {
     const accountError = accountResult.error;
     if (accountError) throw accountError;
     await admin.from("global_dropship_providers").update({ integration_status: "connected", public_status_message: "تم إكمال تفويض OAuth؛ يلزم اختبار API رسمي قبل إعلان أي استيراد جاهز.", last_verified_at: new Date().toISOString(), last_error_code: null }).eq("id", "aliexpress");
-    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "success", metadata: {} });
-    const response = redirect("connected");
-    response.cookies.delete("aliexpress_oauth_state");
-    response.cookies.delete("aliexpress_oauth_nonce");
-    return response;
+    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: actorId, event_type: "oauth_callback", outcome: "success", metadata: {} });
+    const response = user
+      ? redirect("connected")
+      : NextResponse.redirect(new URL(`/login?next=${encodeURIComponent("/admin/dropshipping?integration=connected")}`, request.url));
+    return clearOAuthCookies(response);
   } catch (error) {
     const code = error instanceof AliExpressIntegrationError
       ? error.code
@@ -80,7 +102,10 @@ export async function GET(request: NextRequest) {
         : "ALIEXPRESS_TOKEN_EXCHANGE_FAILED";
     const requestId = error instanceof AliExpressIntegrationError ? error.requestId : undefined;
     const traceId = error instanceof AliExpressIntegrationError ? error.traceId : undefined;
-    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_callback", outcome: "failure", metadata: { code, request_id: requestId, trace_id: traceId } });
-    return NextResponse.redirect(new URL(`/admin/dropshipping?integration=token-exchange-failed&oauth_code=${encodeURIComponent(code)}`, request.url));
+    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: actorId, event_type: "oauth_callback", outcome: "failure", metadata: { code, request_id: requestId, trace_id: traceId } });
+    const destination = `/admin/dropshipping?integration=token-exchange-failed&oauth_code=${encodeURIComponent(code)}`;
+    const response = user ? NextResponse.redirect(new URL(destination, request.url))
+      : NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(destination)}`, request.url));
+    return clearOAuthCookies(response);
   }
 }

@@ -399,7 +399,7 @@ export function GlobalShippingChargeForm({ initialRate }: { initialRate: number 
   </form>;
 }
 
-export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: string; provider_id: string; display_name: string; status: string }[]; categories: { id: string; name: string }[] }) {
+export function GlobalProductForm({ suppliers, categories, lists, initialListId = "", initialProductId = "" }: { suppliers: { id: string; provider_id: string; display_name: string; status: string }[]; categories: { id: string; name: string }[]; lists: { id: string; name: string; product_count: number }[]; initialListId?: string; initialProductId?: string }) {
   const [state, action, pending] = useFormAction(createGlobalProduct);
   const formRef = useRef<HTMLFormElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -507,7 +507,7 @@ export function GlobalProductForm({ suppliers, categories }: { suppliers: { id: 
 
   return <form ref={formRef} onSubmit={submit} className="flex w-full min-w-0 max-w-full flex-col gap-4 overflow-x-hidden">
     {cjSuppliers.length ? <CjProductImportPanel suppliers={cjSuppliers} categories={categories} onApply={applyCjImport}/> : null}
-    {aliexpressSuppliers.length ? <AliExpressProductImport suppliers={aliexpressSuppliers} categories={categories}/> : null}
+    {aliexpressSuppliers.length ? <AliExpressProductImport suppliers={aliexpressSuppliers} categories={categories} lists={lists} initialListId={initialListId} initialProductId={initialProductId}/> : null}
     {clientError ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm text-orange-900">{clientError}</p> : null}
     {/* Import flows save supplier data for review; publication remains a separate admin action. */}
     <ActionState state={state}/>
@@ -646,6 +646,8 @@ export function GlobalProductSupplyCostForm({
 export function GlobalProductEditForm({
   product,
   categories,
+  variants,
+  localizedPayload: rawLocalizedPayload,
 }: {
   product: {
     id: string;
@@ -660,18 +662,46 @@ export function GlobalProductEditForm({
     global_return_policy: unknown;
   };
   categories: { id: string; name: string }[];
+  variants: { id: string; name: unknown }[];
+  localizedPayload: unknown;
 }) {
   const [state, action, pending] = useFormAction(updateGlobalProductPresentation);
+  const [variantNames, setVariantNames] = useState(() => variants.map(variant => ({
+    id: variant.id,
+    ar: localizedField(variant.name, "ar"),
+    en: localizedField(variant.name, "en"),
+  })));
+  const [specifications, setSpecifications] = useState(() => {
+    const payload = rawLocalizedPayload && typeof rawLocalizedPayload === "object" && !Array.isArray(rawLocalizedPayload)
+      ? rawLocalizedPayload as Record<string, unknown> : {};
+    const rows = Array.isArray(payload.specifications) ? payload.specifications : [];
+    return rows.flatMap(item => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const row = item as Record<string, unknown>;
+      const sourceName = String(row.source_name ?? row.name ?? "");
+      const sourceValue = String(row.source_value ?? row.value ?? "");
+      return sourceName || sourceValue ? [{
+        source_name: sourceName,
+        source_value: sourceValue,
+        name_ar: String(row.name_ar ?? ""),
+        value_ar: String(row.value_ar ?? ""),
+      }] : [];
+    });
+  });
   const images = Array.isArray(product.images) ? product.images.filter((image): image is string => typeof image === "string") : [];
+  const localizedPayload = rawLocalizedPayload && typeof rawLocalizedPayload === "object" && !Array.isArray(rawLocalizedPayload)
+    ? rawLocalizedPayload as Record<string, unknown> : {};
   return <form action={action} className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-4">
     <input type="hidden" name="product_id" value={product.id}/>
+    <input type="hidden" name="variant_names_json" value={JSON.stringify(variantNames.map(({ id, ar, en }) => ({ id, name: { ar, en } })))}/>
+    <input type="hidden" name="localized_payload_json" value={JSON.stringify({ ...localizedPayload, specifications })}/>
     <h2 className="font-black">تعديل بيانات العرض</h2>
     <p className="text-xs text-[var(--muted)]">سعر المورد محفوظ كما هو. سعر البيع أدناه هو ما يعرضه المتجر، وتُحفظ نسخة تاريخية عند التعديل.</p>
     <div className="grid gap-3 sm:grid-cols-2">
       <label className="grid gap-1 text-xs font-bold">الاسم بالعربية<input name="name_ar" defaultValue={localizedField(product.name, "ar")} required maxLength={160} className="min-h-10 rounded-lg border border-[var(--line)] px-3"/></label>
       <label className="grid gap-1 text-xs font-bold">الاسم بالإنجليزية<input name="name_en" defaultValue={localizedField(product.name, "en")} required maxLength={160} className="min-h-10 rounded-lg border border-[var(--line)] px-3" dir="auto"/></label>
-      <label className="grid gap-1 text-xs font-bold sm:col-span-2">الوصف بالعربية<textarea name="description_ar" defaultValue={localizedField(product.description, "ar")} maxLength={4000} rows={4} className="rounded-lg border border-[var(--line)] p-3"/></label>
-      <label className="grid gap-1 text-xs font-bold sm:col-span-2">الوصف بالإنجليزية<textarea name="description_en" defaultValue={localizedField(product.description, "en")} maxLength={4000} rows={4} className="rounded-lg border border-[var(--line)] p-3" dir="auto"/></label>
+      <label className="grid gap-1 text-xs font-bold sm:col-span-2">الوصف بالعربية<textarea name="description_ar" defaultValue={localizedField(product.description, "ar")} maxLength={12000} rows={5} className="rounded-lg border border-[var(--line)] p-3"/></label>
+      <label className="grid gap-1 text-xs font-bold sm:col-span-2">الوصف بالإنجليزية<textarea name="description_en" defaultValue={localizedField(product.description, "en")} maxLength={12000} rows={5} className="rounded-lg border border-[var(--line)] p-3" dir="auto"/></label>
       <label className="grid gap-1 text-xs font-bold">التصنيف<select name="category_id" defaultValue={product.category_id ?? ""} required className="min-h-10 rounded-lg border border-[var(--line)] px-2"><option value="">اختر التصنيف</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
       <label className="grid gap-1 text-xs font-bold">سعر البيع (EGP)<input name="sale_price" type="number" min="0.01" step="0.01" defaultValue={product.price} required className="min-h-10 rounded-lg border border-[var(--line)] px-3" dir="ltr"/></label>
       <label className="grid gap-1 text-xs font-bold">سعر الخصم (اختياري)<input name="discount_price" type="number" min="0.01" step="0.01" defaultValue={product.discount_price && product.discount_price > 0 ? product.discount_price : ""} className="min-h-10 rounded-lg border border-[var(--line)] px-3" dir="ltr"/></label>
@@ -681,7 +711,9 @@ export function GlobalProductEditForm({
       <label className="grid gap-1 text-xs font-bold sm:col-span-2">سياسة الإرجاع بالعربية<textarea name="return_policy_ar" defaultValue={localizedField(product.global_return_policy, "ar")} maxLength={1000} rows={2} className="rounded-lg border border-[var(--line)] p-3"/></label>
       <label className="grid gap-1 text-xs font-bold sm:col-span-2">سياسة الإرجاع بالإنجليزية<textarea name="return_policy_en" defaultValue={localizedField(product.global_return_policy, "en")} maxLength={1000} rows={2} className="rounded-lg border border-[var(--line)] p-3" dir="auto"/></label>
     </div>
-    <button disabled={pending} className="min-h-10 rounded-lg bg-[var(--brand-orange)] px-4 text-xs font-bold text-white disabled:opacity-50">{pending ? "جارٍ حفظ التعديلات…" : "حفظ بيانات العرض"}</button>
+    {variantNames.length ? <section className="grid gap-2 rounded-xl bg-[var(--surface)] p-3"><h3 className="text-sm font-black">أسماء خيارات العرض</h3><p className="text-[11px] leading-5 text-[var(--muted)]">تعديل هذه الأسماء يحدّث العرض فقط. معرّفات المورد وSKU والمخزون والأسعار تبقى كما هي.</p>{variantNames.map((variant, index) => <div key={variant.id} className="grid gap-2 rounded-lg bg-white p-2 sm:grid-cols-2"><label className="grid gap-1 text-xs font-bold">الخيار بالعربية<input value={variant.ar} maxLength={120} onChange={event => setVariantNames(previous => previous.map((item, itemIndex) => itemIndex === index ? { ...item, ar: event.target.value } : item))} className="min-h-9 rounded-lg border border-[var(--line)] px-2"/></label><label className="grid gap-1 text-xs font-bold">الخيار بالإنجليزية<input value={variant.en} maxLength={120} onChange={event => setVariantNames(previous => previous.map((item, itemIndex) => itemIndex === index ? { ...item, en: event.target.value } : item))} className="min-h-9 rounded-lg border border-[var(--line)] px-2" dir="auto"/></label></div>)}</section> : null}
+    {specifications.length ? <section className="grid gap-2 rounded-xl bg-[var(--surface)] p-3"><h3 className="text-sm font-black">المواصفات وبيانات العرض</h3>{specifications.map((specification, index) => <div key={index} className="grid gap-2 rounded-lg bg-white p-2 sm:grid-cols-2"><div className="text-xs" dir="auto"><b>{specification.source_name || "المواصفة الأصلية"}</b><p>{specification.source_value || "—"}</p></div><div className="grid gap-1"><label className="grid gap-1 text-[10px] font-bold">اسم المواصفة بالعربية<input value={specification.name_ar} onChange={event => setSpecifications(previous => previous.map((item, itemIndex) => itemIndex === index ? { ...item, name_ar: event.target.value.slice(0, 300) } : item))} maxLength={300} className="min-h-9 rounded-lg border border-[var(--line)] px-2 text-xs"/></label><label className="grid gap-1 text-[10px] font-bold">قيمة المواصفة بالعربية<input value={specification.value_ar} onChange={event => setSpecifications(previous => previous.map((item, itemIndex) => itemIndex === index ? { ...item, value_ar: event.target.value.slice(0, 2000) } : item))} maxLength={2000} className="min-h-9 rounded-lg border border-[var(--line)] px-2 text-xs"/></label></div></div>)}</section> : null}
+    <button disabled={pending || variantNames.some(variant => !variant.ar.trim() || !variant.en.trim()) || specifications.some(specification => !specification.name_ar.trim() || !specification.value_ar.trim())} className="min-h-10 rounded-lg bg-[var(--brand-orange)] px-4 text-xs font-bold text-white disabled:opacity-50">{pending ? "جارٍ حفظ التعديلات…" : "حفظ بيانات العرض"}</button>
     <ActionState state={state}/>
   </form>;
 }

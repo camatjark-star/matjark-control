@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_ALIEXPRESS_TOKEN_URL, hashOAuthValue, newOAuthState, safeEqualHex } from "../src/lib/integrations/aliexpress/auth";
+import { DEFAULT_ALIEXPRESS_TOKEN_URL, aliExpressOAuthCookieOptions, hashOAuthValue, newOAuthState, safeEqualHex } from "../src/lib/integrations/aliexpress/auth";
 import { signAliExpressParams } from "../src/lib/integrations/aliexpress/signature";
 import { positiveInteger, requiredString } from "../src/lib/integrations/aliexpress/schemas";
 import { normalizeAliExpressProduct, normalizeAliExpressProducts } from "../src/lib/integrations/aliexpress/normalize";
@@ -17,6 +17,12 @@ test("AliExpress OAuth state is high entropy and replay-safe by constant-time ha
   assert.equal(hash.length, 64);
   assert.equal(safeEqualHex(hash, hashOAuthValue(state)), true);
   assert.equal(safeEqualHex(hash, hashOAuthValue("different-state")), false);
+});
+
+test("AliExpress OAuth state cookies use HTTPS only when the callback origin uses HTTPS", () => {
+  assert.equal(aliExpressOAuthCookieOptions("http://localhost:3000/api/integrations/aliexpress/start").secure, false);
+  assert.equal(aliExpressOAuthCookieOptions("https://control.matjark.store/api/integrations/aliexpress/start").secure, true);
+  assert.equal(aliExpressOAuthCookieOptions("http://localhost:3000/start").path, "/api/integrations/aliexpress/callback");
 });
 
 test("AliExpress parameter signing produces deterministic canonical MD5 and HMAC values", () => {
@@ -61,6 +67,22 @@ test("AliExpress product detail normalizes variants and matches the requested su
   assert.equal(product?.variants[0].id, "variant-blue");
   assert.equal(product?.variants[0].sku, "SKU-B");
   assert.equal(product?.variants[0].stock, 7);
+});
+
+test("AliExpress product detail keeps structured source specifications available for localization", () => {
+  const product = normalizeAliExpressProduct({ product: {
+    product_id: "spec-product",
+    product_title: "Portable Lamp",
+    product_specs: [
+      { attr_name: "Material", attr_value: "Aluminum" },
+      { attr_name: "Weight", attr_value: "250 g" },
+      { attr_name: "Incomplete" },
+    ],
+  } }, "spec-product");
+  assert.deepEqual(product?.specifications, [
+    { name: "Material", value: "Aluminum" },
+    { name: "Weight", value: "250 g" },
+  ]);
 });
 
 test("AliExpress token fixtures are encrypted and decrypted without exposing plaintext", () => {

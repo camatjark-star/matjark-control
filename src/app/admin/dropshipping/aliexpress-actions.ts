@@ -11,6 +11,7 @@ import { normalizeAliExpressProduct, normalizeAliExpressProducts, type AliExpres
 import { refreshAliExpressToken } from "@/lib/integrations/aliexpress/token-manager";
 import { readAliExpressStoredCredentials } from "@/lib/integrations/aliexpress/vault";
 import type { AliExpressCredentials } from "@/lib/integrations/aliexpress/types";
+import { ProductTranslationError, translateProductContent, type TranslationOutput } from "@/lib/integrations/translation/deepl";
 
 function decode(value: unknown) {
   if (Buffer.isBuffer(value)) return value;
@@ -91,6 +92,36 @@ export async function loadAliExpressProductDetail(productId: string): Promise<{ 
   }
 }
 
+export async function translateAliExpressProductContent(product: AliExpressProduct): Promise<{
+  ok: boolean;
+  message: string;
+  translation?: TranslationOutput;
+  errorCode?: string;
+}> {
+  await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
+  if (!product || typeof product !== "object" || typeof product.name !== "string" || !product.name.trim()
+    || typeof product.description !== "string" || !Array.isArray(product.variants) || !Array.isArray(product.specifications)) {
+    return { ok: false, message: "بيانات المنتج الأصلية غير مكتملة للترجمة.", errorCode: "TRANSLATION_INPUT_INVALID" };
+  }
+  try {
+    const translation = await translateProductContent({
+      title: product.name.slice(0, 500),
+      description: product.description.slice(0, 12000),
+      variants: product.variants.slice(0, 100).map(variant => ({ id: String(variant.id).slice(0, 200), name: String(variant.name).slice(0, 300) })),
+      specifications: product.specifications.slice(0, 100).map(specification => ({ name: String(specification.name).slice(0, 300), value: String(specification.value).slice(0, 2000) })),
+    });
+    return { ok: true, message: "اكتملت ترجمة العنوان والوصف والخيارات والمواصفات المتاحة.", translation };
+  } catch (error) {
+    const errorCode = error instanceof ProductTranslationError ? error.code : "TRANSLATION_REQUEST_FAILED";
+    const message = errorCode === "TRANSLATION_PROVIDER_NOT_CONFIGURED"
+      ? "لم تُضف مفتاح DeepL بعد. أكمل بيانات العربية يدويًا أو اضبط DEEPL_AUTH_KEY على الخادم؛ ستبقى بيانات المورد محفوظة."
+      : errorCode === "TRANSLATION_RATE_LIMITED"
+        ? "تجاوزت خدمة الترجمة حد الطلبات الحالي؛ أعد المحاولة بعد قليل."
+        : "تعذرت الترجمة الآلية لهذه البيانات. يمكنك حفظها للمراجعة وإعادة المحاولة لاحقًا.";
+    return { ok: false, message, errorCode };
+  }
+}
+
 async function readBoundedImage(response: Response, maxBytes: number) {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("ALIEXPRESS_IMAGE_BODY_MISSING");
@@ -120,8 +151,9 @@ export async function copyAliExpressProductImages(imageUrls: string[]): Promise<
   const admin = createAdminClient();
   if (!admin) return { ok: false, message: "خدمة تخزين الصور غير متاحة." };
   const copied: string[] = [];
-  try {
-    for (const raw of urls) {
+  let failed = 0;
+  for (const raw of urls) {
+    try {
       const url = new URL(raw);
       const hostAllowed = url.hostname.endsWith(".alicdn.com") || url.hostname === "alicdn.com"
         || url.hostname.endsWith(".aliexpress-media.com") || url.hostname === "aliexpress-media.com";
@@ -136,11 +168,15 @@ export async function copyAliExpressProductImages(imageUrls: string[]): Promise<
       const { error } = await admin.storage.from("product-media").upload(path, bytes, { contentType: detectedType.mime, upsert: false, cacheControl: "31536000" });
       if (error) throw new Error("ALIEXPRESS_IMAGE_STORAGE_FAILED");
       copied.push(admin.storage.from("product-media").getPublicUrl(path).data.publicUrl);
+    } catch (error) {
+      failed += 1;
+      const code = error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : "ALIEXPRESS_IMAGE_COPY_FAILED";
+      console.error("matjark_aliexpress_image_copy", JSON.stringify({ operation: "copy_single_image", code }));
     }
-    return { ok: true, message: `تم نسخ ${copied.length} صورة إلى صور المنتجات.`, urls: copied };
-  } catch {
-    const paths = copied.map(value => value.split("/storage/v1/object/public/product-media/")[1]).filter(Boolean);
-    if (paths.length) await admin.storage.from("product-media").remove(paths).catch(() => undefined);
-    return { ok: false, message: "تعذر نسخ صور AliExpress. تحقق من الصور المتاحة ومساحة التخزين." };
   }
+  if (!copied.length) return { ok: false, message: "تعذر نسخ أي صورة من المورد. تحقق من صلاحية الصور ومساحة التخزين." };
+  if (failed) {
+    return { ok: true, message: `تم نسخ ${copied.length} صورة وتخطي ${failed} صورة غير متاحة؛ يمكنك الاستيراد بالصور الناجحة.`, urls: copied };
+  }
+  return { ok: true, message: `تم نسخ ${copied.length} صورة إلى صور المنتجات.`, urls: copied };
 }

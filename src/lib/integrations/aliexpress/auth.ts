@@ -6,6 +6,17 @@ export const DEFAULT_ALIEXPRESS_TOKEN_URL = "https://api-sg.aliexpress.com/oauth
 
 export function hashOAuthValue(value: string) { return createHash("sha256").update(value).digest("hex"); }
 export function newOAuthState() { return randomBytes(32).toString("base64url"); }
+export function aliExpressOAuthCookieOptions(requestUrl: string) {
+  let secure = false;
+  try { secure = new URL(requestUrl).protocol === "https:"; } catch { secure = true; }
+  return {
+    httpOnly: true,
+    secure,
+    sameSite: "lax" as const,
+    path: "/api/integrations/aliexpress/callback",
+    maxAge: 600,
+  };
+}
 
 export async function aliexpressConfig() {
   let stored = null;

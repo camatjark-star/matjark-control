@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { authorizeUrl, hashOAuthValue, newOAuthState } from "@/lib/integrations/aliexpress/auth";
+import { aliExpressOAuthCookieOptions, authorizeUrl, hashOAuthValue, newOAuthState } from "@/lib/integrations/aliexpress/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -45,7 +45,8 @@ export async function GET(request: Request) {
     return NextResponse.redirect(new URL(`/admin/dropshipping?integration=credentials-missing&oauth_code=${encodeURIComponent(code)}`, request.url));
   }
   const response = NextResponse.redirect(authorizationUrl);
-  response.cookies.set("aliexpress_oauth_state", state, { httpOnly: true, secure: true, sameSite: "lax", path: "/api/integrations/aliexpress/callback", maxAge: 600 });
-  response.cookies.set("aliexpress_oauth_nonce", nonce, { httpOnly: true, secure: true, sameSite: "lax", path: "/api/integrations/aliexpress/callback", maxAge: 600 });
+  const cookieOptions = aliExpressOAuthCookieOptions(request.url);
+  response.cookies.set("aliexpress_oauth_state", state, cookieOptions);
+  response.cookies.set("aliexpress_oauth_nonce", nonce, cookieOptions);
   return response;
 }

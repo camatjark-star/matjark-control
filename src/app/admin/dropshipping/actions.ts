@@ -18,6 +18,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { CjApiError } from "@/lib/integrations/suppliers/cj/client";
 import { createCjSupplierOrder } from "@/lib/integrations/suppliers/cj/orders";
 import { buildCjSupplierOrderPayload } from "@/lib/integrations/suppliers/cj/orders-core";
+import { ProductTranslationError, translateProductContent } from "@/lib/integrations/translation/deepl";
 
 function text(form: FormData, key: string, max = 500) {
   return String(form.get(key) ?? "").trim().slice(0, max);
@@ -27,6 +28,25 @@ function decimal(value: string, field: string, fallback?: string) {
   const raw = value || fallback || "";
   if (!/^(?:\d+(?:\.\d{1,8})?|\.\d{1,8})$/.test(raw)) throw new Error(`INVALID_${field}`);
   return raw.startsWith(".") ? `0${raw}` : raw;
+}
+
+async function cleanupUnusedAliExpressImportImages(imageUrls: string[]) {
+  const admin = createAdminClient();
+  if (!admin) return;
+  const paths = [...new Set(imageUrls.flatMap(value => {
+    try {
+      const url = new URL(value);
+      const prefix = "/storage/v1/object/public/product-media/";
+      if (url.protocol !== "https:" || !url.hostname.endsWith(".supabase.co") || !url.pathname.startsWith(prefix)) return [];
+      const path = decodeURIComponent(url.pathname.slice(prefix.length));
+      return /^admin\/global-imports\/[0-9a-f-]{36}\.(?:jpg|png|webp)$/i.test(path) ? [path] : [];
+    } catch {
+      return [];
+    }
+  }))];
+  if (!paths.length) return;
+  const { error } = await admin.storage.from("product-media").remove(paths);
+  if (error) console.error("matjark_aliexpress_image_cleanup", JSON.stringify({ operation: "remove_unused_import_images", count: paths.length, code: error.name }));
 }
 
 export async function saveGlobalPriceRule(form: FormData) {
@@ -267,16 +287,19 @@ export async function setGlobalSupplierStatus(form: FormData) {
 export async function createGlobalProduct(form: FormData) {
   const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
   const supplierId = text(form, "supplier_id", 40);
+  const importListId = text(form, "import_list_id", 40);
   const { data: supplier } = await db.from("global_dropship_suppliers").select("id,provider_id,status").eq("id", supplierId).maybeSingle();
   const providerId = supplier?.provider_id ?? "";
   const externalProductId = text(form, "external_product_id", 200);
   const arabicName = text(form, "name_ar", 160);
   const englishName = text(form, "name_en", 160);
-  const arabicDescription = text(form, "description_ar", 4000);
-  const englishDescription = text(form, "description_en", 4000);
+  const arabicDescription = text(form, "description_ar", 12000);
+  const englishDescription = text(form, "description_en", 12000);
   const sourceUrl = text(form, "source_url", 1200);
   const currency = text(form, "supplier_currency", 3).toUpperCase();
   const allowLoss = form.get("allow_loss") === "on";
+  let copiedAliExpressImages: string[] = [];
+  let keepCopiedAliExpressImages = false;
   try {
     if (!["aliexpress", "cj", "alibaba", "dsers", "1688", "temu"].includes(providerId) || supplier?.status !== "active" || !supplierId || externalProductId.length < 1 || arabicName.length < 2 || !/^[A-Z]{3}$/.test(currency)) throw new Error("INVALID_PRODUCT");
     if (sourceUrl && !/^https:\/\//i.test(sourceUrl)) throw new Error("INVALID_SOURCE_URL");
@@ -328,11 +351,21 @@ export async function createGlobalProduct(form: FormData) {
     if (typeof rawOriginalValue === "string" && rawOriginalValue.length > 12000) throw new Error("INVALID_SOURCE_JSON_TOO_LARGE");
     const rawOriginal = text(form, "original_payload_json", 12000);
     if (rawOriginal) { originalPayload = JSON.parse(rawOriginal); if (!originalPayload || typeof originalPayload !== "object" || Array.isArray(originalPayload)) throw new Error("INVALID_SOURCE_JSON"); }
+    let localizedPayload: unknown = {};
+    const rawLocalizedValue = form.get("localized_payload_json");
+    if (typeof rawLocalizedValue === "string" && rawLocalizedValue.length > 64000) throw new Error("INVALID_LOCALIZED_JSON_TOO_LARGE");
+    const rawLocalized = text(form, "localized_payload_json", 64000);
+    if (rawLocalized) {
+      localizedPayload = JSON.parse(rawLocalized);
+      if (!localizedPayload || typeof localizedPayload !== "object" || Array.isArray(localizedPayload)) throw new Error("INVALID_LOCALIZED_JSON");
+    }
+    const translationStatus = text(form, "translation_status", 20) || "needs_review";
     const sourcePayload = originalPayload as Record<string, unknown>;
     const sourceProduct = sourcePayload.product && typeof sourcePayload.product === "object" && !Array.isArray(sourcePayload.product)
       ? sourcePayload.product as Record<string, unknown> : null;
     const isCjApiImport = providerId === "cj" && sourcePayload.provider === "cj" && sourcePayload.import_method === "cj_api";
     const isAliExpressApiImport = providerId === "aliexpress" && sourcePayload.provider === "aliexpress" && sourcePayload.import_method === "aliexpress_api";
+    if (isAliExpressApiImport) copiedAliExpressImages = [...images];
     if (providerId === "cj" && !isCjApiImport) throw new Error("CJ_API_IMPORT_REQUIRED");
     if (providerId === "aliexpress" && !isAliExpressApiImport) throw new Error("ALIEXPRESS_API_IMPORT_REQUIRED");
     if (isCjApiImport && currency !== "USD") throw new Error("INVALID_CJ_CURRENCY");
@@ -478,7 +511,7 @@ export async function createGlobalProduct(form: FormData) {
       margin_percent: selectedRule?.method === "percentage" ? selectedRule.value : margin,
       pricing_snapshot: selectedRule ? { id: selectedRule.id, scope: selectedRule.scope, method: selectedRule.method, value: selectedRule.value } : { method: manual ? "manual" : "percentage", value: manual || margin },
     };
-    const { data: productId, error } = await db.rpc("create_global_catalog_product_with_metadata", { p_input: {
+    const createArgs = { p_input: {
       provider_id: providerId, supplier_id: supplierId, external_product_id: externalProductId,
       source_type: isCjApiImport || isAliExpressApiImport ? "official_api" : "manual",
       source_url: sourceUrl || null, name: { ar: arabicName, en: englishName || arabicName },
@@ -495,10 +528,44 @@ export async function createGlobalProduct(form: FormData) {
       sale_price: baseSale, stock_quantity: finalStock, eta_days_min: etaMin, eta_days_max: etaMax,
       return_policy: { ar: text(form, "return_policy_ar", 1000), en: text(form, "return_policy_en", 1000) }, variants,
     }, p_images: importImages, p_variants: importVariants, p_price: importPrice,
-      p_idempotency_key: `global-import:${providerId}:${externalProductId}` });
+      p_idempotency_key: `global-import:${providerId}:${externalProductId}` };
+    const { data: productId, error } = importListId
+      ? await db.rpc("create_global_catalog_product_with_metadata_to_list", {
+        ...createArgs,
+        p_list_id: importListId,
+        p_localized_payload: localizedPayload,
+        p_translation_status: translationStatus,
+      })
+      : await db.rpc("create_global_catalog_product_with_metadata", createArgs);
     if (error || !productId) {
       const errorCode = error?.code ?? "PRODUCT_ID_MISSING";
       const databaseMessage = error?.message ?? "";
+      if (errorCode === "23505" && importListId) {
+        const { data: existingSource } = await db.from("global_product_sources")
+          .select("product_id,supplier_id").eq("provider_id", providerId).eq("external_product_id", externalProductId).maybeSingle();
+        if (existingSource?.product_id && existingSource.supplier_id === supplierId) {
+          const { data: linked, error: linkError } = await db.rpc("link_global_product_to_import_list", {
+            p_list_id: importListId,
+            p_product_id: existingSource.product_id,
+          });
+          if (!linkError) {
+            await db.rpc("record_global_product_import_attempt", {
+              p_list_id: importListId, p_provider_id: providerId, p_external_product_id: externalProductId,
+              p_product_id: existingSource.product_id, p_status: "duplicate", p_error_code: null,
+            });
+            revalidatePath("/admin/dropshipping/products");
+            return { ok: true, duplicate: true, message: linked === true
+              ? "المنتج موجود مسبقًا؛ أُضيف إلى القائمة المختارة دون إنشاء نسخة أخرى."
+              : "المنتج موجود مسبقًا في القائمة المختارة؛ لم تُنشأ نسخة إضافية." };
+          }
+        }
+      }
+      const reportErrorCode = /^[A-Z0-9_]{1,80}$/.test(errorCode) ? errorCode : "IMPORT_FAILED";
+      const { error: failedAttemptError } = await db.rpc("record_global_product_import_attempt", {
+        p_list_id: importListId || null, p_provider_id: providerId, p_external_product_id: externalProductId,
+        p_product_id: null, p_status: errorCode === "23505" ? "duplicate" : "failed", p_error_code: reportErrorCode,
+      });
+      if (failedAttemptError) console.error("matjark_global_product_import_report", JSON.stringify({ operation: "record_failed_import_attempt", provider: providerId, dbCode: failedAttemptError.code ?? "UNKNOWN" }));
       console.error("matjark_global_product_import", JSON.stringify({ operation: "create_global_catalog_product", provider: providerId, dbCode: errorCode }));
       const safeDatabaseMessage = databaseMessage.replace(/[\r\n\t]+/g, " ").slice(0, 180);
       const databaseValidationMessage = databaseMessage.includes("Original source payload")
@@ -521,7 +588,7 @@ export async function createGlobalProduct(form: FormData) {
                         ? "يلزم تسجيل ملاحظة اعتماد قبل السماح بسعر أقل من التكلفة."
                         : null;
       const message = errorCode === "23505"
-        ? "هذا المنتج مستورد مسبقًا من المصدر نفسه."
+        ? "هذا المنتج مستورد مسبقًا من المصدر نفسه؛ لم تُنشأ نسخة إضافية."
         : errorCode === "2201B"
           ? "فشل تحقق رابط المصدر في قاعدة البيانات (2201B). لم يُسجّل المنتج أو متجره؛ طبّق Migration 0120 ثم أعد الاستيراد."
         : error?.message?.includes("below landed cost")
@@ -539,17 +606,36 @@ export async function createGlobalProduct(form: FormData) {
                   : `تعذر حفظ المنتج في قاعدة البيانات (رمز ${errorCode}). لم يُسجّل كمنتج مستورد.`;
       return { ok: false, message };
     }
+    let reportSaved = true;
+    const { error: attemptError } = await db.rpc("record_global_product_import_attempt", {
+      p_list_id: importListId || null, p_provider_id: providerId, p_external_product_id: externalProductId,
+      p_product_id: productId, p_status: translationStatus === "complete" ? "imported" : "needs_review", p_error_code: null,
+    });
+    if (attemptError) {
+      reportSaved = false;
+      console.error("matjark_global_product_import_report", JSON.stringify({ operation: "record_import_attempt", provider: providerId, dbCode: attemptError.code ?? "UNKNOWN" }));
+    }
+    keepCopiedAliExpressImages = true;
     revalidatePath("/admin/dropshipping"); revalidatePath("/admin/dropshipping/products"); revalidatePath("/admin/dropshipping/stores");
     revalidatePath("/api/global-products"); revalidatePath("/api/global-stores");
-    return { ok: true, message: `حُفظ المنتج ${String(productId)} للمراجعة مع سجل السعر والصور والخيارات. لم يُنشر للعميل بعد.` };
+    return { ok: true, duplicate: false, message: `حُفظ المنتج للمراجعة في القائمة المختارة مع سجل السعر والصور والخيارات. لم يُنشر للعميل بعد.${reportSaved ? "" : " تعذر حفظ سجل التقرير؛ أعد تحميل الصفحة وتحقق من Migration 0126."}` };
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
+    if (providerId && externalProductId) {
+      const { error: failedAttemptError } = await db.rpc("record_global_product_import_attempt", {
+        p_list_id: importListId || null, p_provider_id: providerId, p_external_product_id: externalProductId,
+        p_product_id: null, p_status: "failed", p_error_code: /^[A-Z0-9_]{1,80}$/.test(code) ? code : "IMPORT_FAILED",
+      });
+      if (failedAttemptError) console.error("matjark_global_product_import_report", JSON.stringify({ operation: "record_failed_import_attempt", provider: providerId, dbCode: failedAttemptError.code ?? "UNKNOWN" }));
+    }
     const message = code === "INVALID_LOSS_APPROVAL"
       ? "أدخل سببًا واضحًا لا يقل عن خمسة أحرف قبل اعتماد سعر دون التكلفة."
       : code === "INVALID_SOURCE_JSON_TOO_LARGE"
         ? "بيانات المصدر المرسلة أكبر من الحد؛ أعد جلب المنتج، وسيُتحقق من بياناته كاملة على الخادم."
         : code === "INVALID_SOURCE_JSON"
           ? "بيانات المصدر غير صالحة أو مبتورة؛ أعد جلب تفاصيل المنتج من المورد ثم أعد المحاولة."
+        : code === "INVALID_LOCALIZED_JSON_TOO_LARGE" || code === "INVALID_LOCALIZED_JSON"
+          ? "بيانات الترجمة غير صالحة أو تتجاوز الحد المسموح؛ راجع المحتوى قبل الحفظ."
           : code === "INVALID_VARIANTS_TOO_LARGE"
             ? "بيانات الخيارات أكبر من الحد؛ قلّل الخيارات المختارة وأعد الاستيراد."
             : code === "INVALID_VARIANTS"
@@ -578,7 +664,113 @@ export async function createGlobalProduct(form: FormData) {
                 ? `فشل التحقق من بيانات المنتج (${code}). أعد جلب تفاصيل المنتج وأرسل هذا الرمز للدعم.`
                 : "تعذر حفظ المنتج. راجع بيانات المورد والاتصال ثم أعد المحاولة.";
     return { ok: false, message };
+  } finally {
+    if (!keepCopiedAliExpressImages && copiedAliExpressImages.length) {
+      await cleanupUnusedAliExpressImportImages(copiedAliExpressImages);
+    }
   }
+}
+
+export async function recordGlobalProductImportFailure(listId: string, externalProductId: string, errorCode: string) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
+  const safeListId = String(listId ?? "");
+  const safeProductId = String(externalProductId ?? "").trim().slice(0, 200);
+  const safeCode = String(errorCode ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(safeListId) || !safeProductId || !/^[A-Z0-9_]{1,80}$/.test(safeCode)) {
+    return { ok: false, message: "بيانات سجل فشل الاستيراد غير صالحة." };
+  }
+  const { error } = await db.rpc("record_global_product_import_attempt", {
+    p_list_id: safeListId, p_provider_id: "aliexpress", p_external_product_id: safeProductId,
+    p_product_id: null, p_status: "failed", p_error_code: safeCode,
+  });
+  if (error) {
+    console.error("matjark_global_product_import_report", JSON.stringify({ operation: "record_batch_failure", provider: "aliexpress", dbCode: error.code ?? "UNKNOWN" }));
+    return { ok: false, message: "تعذر حفظ سجل فشل الاستيراد." };
+  }
+  revalidatePath("/admin/dropshipping/products");
+  return { ok: true, message: "حُفظ سبب الفشل لإعادة المحاولة لاحقًا." };
+}
+
+export async function createGlobalImportList(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
+  const name = text(form, "name", 100);
+  if (!name) return { ok: false, message: "اكتب اسمًا للقائمة قبل إنشائها." };
+  const { error } = await db.rpc("create_global_import_list", { p_name: name });
+  if (error) {
+    return { ok: false, message: error.code === "23505"
+      ? "توجد قائمة بهذا الاسم بالفعل. اختر اسمًا مختلفًا."
+      : error.code === "PGRST202" || error.code === "42883"
+        ? "إدارة قوائم الاستيراد غير متاحة حتى تطبيق Migration 0126."
+        : "تعذر إنشاء القائمة. تحقق من الاسم وصلاحية إدارة الكتالوج." };
+  }
+  revalidatePath("/admin/dropshipping/products");
+  revalidatePath("/admin/dropshipping/products/new");
+  return { ok: true, message: "تم إنشاء قائمة الاستيراد وحفظها في قاعدة البيانات." };
+}
+
+export async function renameGlobalImportList(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
+  const listId = text(form, "list_id", 40);
+  const name = text(form, "name", 100);
+  if (!/^[0-9a-f-]{36}$/i.test(listId) || !name) return { ok: false, message: "تحقق من معرّف القائمة واسمها." };
+  const { error } = await db.rpc("rename_global_import_list", { p_list_id: listId, p_name: name });
+  if (error) return { ok: false, message: error.code === "23505" ? "توجد قائمة بهذا الاسم بالفعل." : "تعذر تحديث اسم القائمة." };
+  revalidatePath("/admin/dropshipping/products");
+  revalidatePath("/admin/dropshipping/products/new");
+  return { ok: true, message: "تم تحديث اسم القائمة." };
+}
+
+export async function deleteGlobalImportList(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
+  const listId = text(form, "list_id", 40);
+  if (!/^[0-9a-f-]{36}$/i.test(listId)) return { ok: false, message: "معرّف القائمة غير صالح." };
+  const { error } = await db.rpc("delete_global_import_list", { p_list_id: listId });
+  if (error) return { ok: false, message: "تعذر حذف القائمة. المنتجات نفسها تبقى محفوظة في الكتالوج والقوائم الأخرى." };
+  revalidatePath("/admin/dropshipping/products");
+  revalidatePath("/admin/dropshipping/products/new");
+  return { ok: true, message: "حُذفت القائمة وروابطها فقط؛ المنتجات والقوائم الأخرى لم تتغير." };
+}
+
+export async function setGlobalImportListStatus(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
+  const listId = text(form, "list_id", 40);
+  const status = text(form, "status", 20);
+  if (!/^[0-9a-f-]{36}$/i.test(listId) || !["active", "archived"].includes(status)) {
+    return { ok: false, message: "بيانات حالة القائمة غير صالحة." };
+  }
+  const { error } = await db.rpc("set_global_import_list_status", { p_list_id: listId, p_status: status });
+  if (error) return { ok: false, message: error.code === "PGRST202" || error.code === "42883" ? "طبّق Migration 0126 لتحديث حالة القائمة." : "تعذر تحديث حالة القائمة." };
+  revalidatePath("/admin/dropshipping/products");
+  revalidatePath("/admin/dropshipping/products/new");
+  return { ok: true, message: status === "archived" ? "أُرشفت القائمة؛ بقيت المنتجات وسجل الاستيراد محفوظين." : "أُعيد تفعيل القائمة." };
+}
+
+export async function removeGlobalProductFromImportList(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
+  const listId = text(form, "list_id", 40);
+  const productId = text(form, "product_id", 40);
+  if (!/^[0-9a-f-]{36}$/i.test(listId) || !/^[0-9a-f-]{36}$/i.test(productId)) return { ok: false, message: "معرّف القائمة أو المنتج غير صالح." };
+  const { error } = await db.rpc("unlink_global_product_from_import_list", { p_list_id: listId, p_product_id: productId });
+  if (error) return { ok: false, message: "تعذر حذف المنتج من القائمة المحددة." };
+  revalidatePath("/admin/dropshipping/products");
+  return { ok: true, message: "أُزيل المنتج من القائمة المحددة فقط." };
+}
+
+export async function moveGlobalProductBetweenImportLists(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
+  const fromListId = text(form, "from_list_id", 40);
+  const toListId = text(form, "to_list_id", 40);
+  const productId = text(form, "product_id", 40);
+  if (!/^[0-9a-f-]{36}$/i.test(fromListId) || !/^[0-9a-f-]{36}$/i.test(toListId)
+    || !/^[0-9a-f-]{36}$/i.test(productId) || fromListId === toListId) {
+    return { ok: false, message: "اختر قائمة مختلفة ومعرّف منتج صالحًا." };
+  }
+  const { error } = await db.rpc("move_global_product_between_import_lists", {
+    p_product_id: productId, p_from_list_id: fromListId, p_to_list_id: toListId,
+  });
+  if (error) return { ok: false, message: "تعذر نقل المنتج. لم تتغير بيانات المنتج أو قوائم أخرى." };
+  revalidatePath("/admin/dropshipping/products");
+  return { ok: true, message: "نُقل المنتج بين القائمتين مع الحفاظ على سجل المنتج." };
 }
 
 export async function setGlobalProductStatus(form: FormData) {
@@ -586,6 +778,13 @@ export async function setGlobalProductStatus(form: FormData) {
   const productId = text(form, "product_id", 40);
   const status = text(form, "status", 20);
   if (!/^[0-9a-f-]{36}$/i.test(productId)) return { ok: false, message: "معرّف المنتج غير صالح." };
+  if (status === "published") {
+    const { data: source, error: translationError } = await db.from("global_product_sources")
+      .select("translation_status").eq("product_id", productId).maybeSingle();
+    if (translationError || source?.translation_status !== "complete") {
+      return { ok: false, message: "لا يمكن نشر المنتج قبل اكتمال العنوان والوصف والخيارات والمواصفات العربية. راجع شاشة التعريب ثم أعد النشر." };
+    }
+  }
   const { error } = await db.rpc("set_global_product_status", { p_product_id: productId, p_status: status });
   if (error) return { ok: false, message: status === "published" ? "تعذر النشر؛ تحقق من المخزون والصلاحيات وحالة المصدر." : "تعذر تحديث حالة المنتج." };
   const { data: product } = await db.from("products").select("slug").eq("id", productId).maybeSingle();
@@ -621,23 +820,58 @@ export async function updateGlobalProductPresentation(form: FormData) {
     .maybeSingle();
   const nameAr = text(form, "name_ar", 160);
   const nameEn = text(form, "name_en", 160);
-  const descriptionAr = text(form, "description_ar", 4000);
-  const descriptionEn = text(form, "description_en", 4000);
+  const descriptionAr = text(form, "description_ar", 12000);
+  const descriptionEn = text(form, "description_en", 12000);
   const categoryId = text(form, "category_id", 40);
   const imageUrls = text(form, "images", 24000).split(/\r?\n|,/).map(value => value.trim()).filter(Boolean);
   const rawDiscountPrice = text(form, "discount_price", 40);
   const etaMin = Number(text(form, "eta_days_min", 4));
   const etaMax = Number(text(form, "eta_days_max", 4));
+  let variantNames: Array<{ id: string; name: { ar: string; en: string } }> = [];
+  let localizedPayload: Record<string, unknown> = {};
   if (!/^[0-9a-f-]{36}$/i.test(productId) || nameAr.length < 2 || !nameEn
     || !/^[0-9a-f-]{36}$/i.test(categoryId) || imageUrls.length < 1 || imageUrls.length > 12
     || !Number.isInteger(etaMin) || !Number.isInteger(etaMax) || etaMin < 0 || etaMax < etaMin) {
     return { ok: false, message: "أكمل الاسم والتصنيف والصور ومدة التوصيل ببيانات صالحة." };
   }
   try {
+    const rawVariants = text(form, "variant_names_json", 24000);
+    const rawLocalized = text(form, "localized_payload_json", 64000);
+    if (rawVariants) {
+      const parsed: unknown = JSON.parse(rawVariants);
+      if (!Array.isArray(parsed) || parsed.length > 100) return { ok: false, message: "قائمة خيارات المنتج غير صالحة؛ أعد تحميل الصفحة." };
+      variantNames = parsed.map((entry) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("INVALID_VARIANT_NAMES");
+        const row = entry as Record<string, unknown>;
+        const name = row.name && typeof row.name === "object" && !Array.isArray(row.name) ? row.name as Record<string, unknown> : {};
+        const id = String(row.id ?? "");
+        const ar = String(name.ar ?? "").trim().slice(0, 120);
+        const en = String(name.en ?? "").trim().slice(0, 120);
+        if (!/^[0-9a-f-]{36}$/i.test(id) || !ar || !en) throw new Error("INVALID_VARIANT_NAMES");
+        return { id, name: { ar, en } };
+      });
+    }
+    if (rawLocalized) {
+      const parsed: unknown = JSON.parse(rawLocalized);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("INVALID_LOCALIZED_PAYLOAD");
+      localizedPayload = parsed as Record<string, unknown>;
+    }
+    const localizedSpecifications = Array.isArray(localizedPayload.specifications) ? localizedPayload.specifications : [];
+    const specificationsComplete = localizedSpecifications.every(item => {
+      const row = item && typeof item === "object" && !Array.isArray(item) ? item as Record<string, unknown> : {};
+      const originalName = String(row.source_name ?? row.name ?? "");
+      const originalValue = String(row.source_value ?? row.value ?? "");
+      return (!originalName && !originalValue) || (hasArabicText(String(row.name_ar ?? "")) && hasArabicText(String(row.value_ar ?? "")));
+    });
+    const translationStatus = hasArabicText(nameAr)
+      && (!descriptionEn || hasArabicText(descriptionAr))
+      && variantNames.every(variant => hasArabicText(variant.name.ar))
+      && specificationsComplete
+      ? "complete" : "needs_review";
     const salePrice = decimal(text(form, "sale_price", 40), "SALE_PRICE");
     const parsedDiscountPrice = rawDiscountPrice ? decimal(rawDiscountPrice, "DISCOUNT_PRICE") : null;
     const discountPrice = parsedDiscountPrice && Number(parsedDiscountPrice) > 0 ? parsedDiscountPrice : null;
-    const { error } = await db.rpc("update_global_product_presentation", {
+    const { error } = await db.rpc("update_global_product_presentation_with_localization", {
       p_product_id: productId,
       p_name: { ar: nameAr, en: nameEn },
       p_description: { ar: descriptionAr, en: descriptionEn },
@@ -648,6 +882,9 @@ export async function updateGlobalProductPresentation(form: FormData) {
       p_eta_min: etaMin,
       p_eta_max: etaMax,
       p_return_policy: { ar: text(form, "return_policy_ar", 1000), en: text(form, "return_policy_en", 1000) },
+      p_variant_names: variantNames,
+      p_localized_payload: localizedPayload,
+      p_translation_status: translationStatus,
     });
     if (error) {
       console.error("matjark_global_product_presentation", JSON.stringify({
@@ -668,7 +905,7 @@ export async function updateGlobalProductPresentation(form: FormData) {
             : error.code === "42501"
               ? "لا تملك صلاحية تعديل المنتجات العالمية."
               : error.code === "PGRST202" || error.code === "42883"
-                ? "دالة تحديث المنتج غير متاحة في قاعدة البيانات؛ طبّق Migration 0115 ثم حدّث مخطط PostgREST."
+          ? "تحديث المنتج مع الترجمات غير متاح؛ طبّق Migration 0126 ثم حدّث مخطط PostgREST."
                 : `تعذر تحديث بيانات العرض (رمز قاعدة البيانات ${error.code}). لم تُحفظ التغييرات.`;
       return { ok: false, message };
     }
@@ -684,8 +921,267 @@ export async function updateGlobalProductPresentation(form: FormData) {
     if (product?.slug) revalidatePath(`/api/global-products/${encodeURIComponent(product.slug)}`);
     return { ok: true, message: "تم تحديث بيانات العرض وحفظ نسخة جديدة من السعر. تكلفة المورد لم تتغير." };
   } catch {
-    return { ok: false, message: "تحقق من سعر البيع والخصم وبيانات العرض." };
+    return { ok: false, message: "تحقق من سعر البيع والخصم وبيانات العرض والخيارات المترجمة." };
   }
+}
+
+type JsonRecord = Record<string, unknown>;
+
+function asJsonRecord(value: unknown): JsonRecord {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : {};
+}
+
+function fieldText(value: unknown, key: string) {
+  const candidate = asJsonRecord(value)[key];
+  return typeof candidate === "string" ? candidate.trim() : "";
+}
+
+function hasArabicText(value: string) {
+  return /[\u0600-\u06ff]/u.test(value);
+}
+
+function originalSourceText(value: unknown, fallback: string) {
+  return fieldText(value, "source") || fieldText(value, "en") || fallback;
+}
+
+function sourceSpecifications(value: unknown) {
+  const record = asJsonRecord(value);
+  const raw = record.product_specs ?? record.product_specification ?? record.specifications
+    ?? record.attributes ?? record.product_attributes ?? record.product_properties;
+  const rows = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && !Array.isArray(raw)
+      ? Object.entries(raw as JsonRecord).map(([name, val]) => ({ name, value: val }))
+      : [];
+  return rows.flatMap(item => {
+    const row = asJsonRecord(item);
+    const name = String(row.name ?? row.attr_name ?? row.attribute_name ?? row.property_name ?? row.key ?? row.label ?? "").trim();
+    const val = row.value ?? row.attr_value ?? row.attribute_value ?? row.property_value ?? row.val;
+    const valueText = typeof val === "string" || typeof val === "number" ? String(val).trim() : "";
+    return name && valueText ? [{ source_name: name.slice(0, 300), source_value: valueText.slice(0, 2000), name_ar: "", value_ar: "" }] : [];
+  }).slice(0, 100);
+}
+
+async function translateGlobalProductRow(db: Awaited<ReturnType<typeof requireAdminPermission>>["db"], productId: string) {
+  const { data: claimed, error: claimError } = await db.rpc("claim_global_product_translation", { p_product_id: productId });
+  if (claimError) throw new Error(claimError.code === "PGRST202" || claimError.code === "42883" ? "TRANSLATION_MIGRATION_REQUIRED" : "TRANSLATION_CLAIM_FAILED");
+  const row = Array.isArray(claimed) ? claimed[0] : claimed;
+  if (!row || typeof row !== "object") return { status: "skipped" as const };
+  const claimedData = row as JsonRecord;
+  const productIdFromDb = String(claimedData.product_id ?? "");
+  if (productIdFromDb !== productId) throw new Error("TRANSLATION_CLAIM_INVALID");
+
+  const currentName = asJsonRecord(claimedData.name);
+  const currentDescription = asJsonRecord(claimedData.description);
+  const originalName = originalSourceText(claimedData.original_name, fieldText(currentName, "en") || fieldText(currentName, "ar"));
+  const originalDescription = originalSourceText(claimedData.original_description, fieldText(currentDescription, "en"));
+  const keepNameAr = hasArabicText(fieldText(currentName, "ar"));
+  const keepDescriptionAr = hasArabicText(fieldText(currentDescription, "ar"));
+
+  const { data: productVariants, error: variantsError } = await db.from("product_variants")
+    .select("id,name").eq("product_id", productId).order("sort_order");
+  if (variantsError) throw new Error("TRANSLATION_VARIANTS_READ_FAILED");
+  const sourceVariantRows = Array.isArray(claimedData.source_variants) ? claimedData.source_variants : [];
+  const variantInputs = (productVariants ?? []).map((variant, index) => {
+    const source = asJsonRecord(sourceVariantRows[index]);
+    const sourceName = fieldText(source.name, "en") || fieldText(variant.name, "en") || fieldText(variant.name, "ar");
+    return { id: variant.id, sourceName, current: asJsonRecord(variant.name), currentAr: fieldText(variant.name, "ar") };
+  });
+  const localPayload = asJsonRecord(claimedData.localized_payload);
+  const priorSpecs = Array.isArray(localPayload.specifications)
+    ? localPayload.specifications.flatMap(item => {
+      const spec = asJsonRecord(item);
+      const sourceName = String(spec.source_name ?? spec.name ?? "").trim();
+      const sourceValue = String(spec.source_value ?? spec.value ?? "").trim();
+      return sourceName && sourceValue ? [{
+        source_name: sourceName,
+        source_value: sourceValue,
+        name_ar: String(spec.name_ar ?? "").trim(),
+        value_ar: String(spec.value_ar ?? "").trim(),
+      }] : [];
+    })
+    : [];
+  const productPayload = asJsonRecord(claimedData.original_payload);
+  const rawProduct = asJsonRecord(productPayload.product);
+  const specifications = priorSpecs.length ? priorSpecs : sourceSpecifications(rawProduct);
+  const needsTranslation = !keepNameAr
+    || (Boolean(originalDescription) && !keepDescriptionAr)
+    || variantInputs.some(variant => !hasArabicText(variant.currentAr))
+    || specifications.some(spec => !hasArabicText(spec.name_ar) || !hasArabicText(spec.value_ar));
+
+  const unchangedVariantNames = variantInputs.map(variant => ({
+    id: variant.id,
+    name: { ...variant.current, ar: variant.currentAr || variant.sourceName || "خيار", en: fieldText(variant.current, "en") || variant.sourceName || "Option" },
+  }));
+  if (!needsTranslation) {
+    const { error } = await db.rpc("save_global_product_translation", {
+      p_product_id: productId,
+      p_name: currentName,
+      p_description: currentDescription,
+      p_variant_names: unchangedVariantNames,
+      p_localized_payload: localPayload,
+      p_status: "complete",
+      p_error_code: null,
+    });
+    if (error) throw new Error("TRANSLATION_SAVE_FAILED");
+    return { status: "complete" as const };
+  }
+
+  try {
+    const translation = await translateProductContent({
+      title: originalName,
+      description: originalDescription,
+      variants: variantInputs.map(variant => ({ id: variant.id, name: variant.sourceName })),
+      specifications: specifications.map(spec => ({ name: spec.source_name, value: spec.source_value })),
+    });
+    const translatedVariants = variantInputs.map((variant, index) => ({
+      id: variant.id,
+      name: {
+        ...variant.current,
+        ar: hasArabicText(variant.currentAr) ? variant.currentAr : translation.variants[index]?.name || variant.sourceName || "خيار",
+        en: fieldText(variant.current, "en") || variant.sourceName || "Option",
+      },
+    }));
+    const translatedSpecifications = specifications.map((spec, index) => ({
+      ...spec,
+      name_ar: hasArabicText(spec.name_ar) ? spec.name_ar : translation.specifications[index]?.name_ar ?? spec.source_name,
+      value_ar: hasArabicText(spec.value_ar) ? spec.value_ar : translation.specifications[index]?.value_ar ?? spec.source_value,
+    }));
+    const nextName = {
+      ...currentName,
+      ar: keepNameAr ? fieldText(currentName, "ar") : translation.title,
+      en: fieldText(currentName, "en") || originalName,
+    };
+    const nextDescription = {
+      ...currentDescription,
+      ar: keepDescriptionAr ? fieldText(currentDescription, "ar") : translation.description,
+      en: fieldText(currentDescription, "en") || originalDescription,
+    };
+    const complete = hasArabicText(String(nextName.ar ?? ""))
+      && (!originalDescription || hasArabicText(String(nextDescription.ar ?? "")))
+      && translatedVariants.every(variant => hasArabicText(String(variant.name.ar ?? "")))
+      && translatedSpecifications.every(spec => hasArabicText(spec.name_ar) && hasArabicText(spec.value_ar));
+    const nextPayload = {
+      ...localPayload,
+      provider: "deepl",
+      source_language: translation.detectedLanguages,
+      specifications: translatedSpecifications,
+      translated_at: new Date().toISOString(),
+    };
+    const { error } = await db.rpc("save_global_product_translation", {
+      p_product_id: productId,
+      p_name: nextName,
+      p_description: nextDescription,
+      p_variant_names: translatedVariants,
+      p_localized_payload: nextPayload,
+      p_status: complete ? "complete" : "partial",
+      p_error_code: null,
+    });
+    if (error) throw new Error("TRANSLATION_SAVE_FAILED");
+    return { status: complete ? "complete" as const : "partial" as const };
+  } catch (error) {
+    const code = error instanceof ProductTranslationError ? error.code : error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : "TRANSLATION_FAILED";
+    const { error: saveError } = await db.rpc("save_global_product_translation", {
+      p_product_id: productId,
+      p_name: { ...currentName, ar: fieldText(currentName, "ar") || fieldText(currentName, "en") || originalName, en: fieldText(currentName, "en") || originalName },
+      p_description: { ...currentDescription, ar: fieldText(currentDescription, "ar") || fieldText(currentDescription, "en") || originalDescription, en: fieldText(currentDescription, "en") || originalDescription },
+      p_variant_names: unchangedVariantNames,
+      p_localized_payload: localPayload,
+      p_status: "failed",
+      p_error_code: code,
+    });
+    if (saveError) throw new Error("TRANSLATION_SAVE_FAILED");
+    return { status: "failed" as const, errorCode: code };
+  }
+}
+
+export async function translateLegacyGlobalProductsBatch(mode: "pending" | "failed" = "pending") {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/localization");
+  const allowedStatuses = mode === "failed" ? ["failed"] : ["needs_review", "pending", "partial"];
+  const { data: rows, error } = await db.from("global_product_sources").select("product_id")
+    .in("translation_status", allowedStatuses).order("created_at", { ascending: true }).limit(2);
+  if (error) return { ok: false, message: "تعذر تحميل دفعة الترجمة. تحقق من Migration 0126 وصلاحية الكتالوج.", processed: 0, complete: 0, partial: 0, failed: 0 };
+  let complete = 0;
+  let partial = 0;
+  let failed = 0;
+  let skipped = 0;
+  for (const row of rows ?? []) {
+    try {
+      const result = await translateGlobalProductRow(db, row.product_id);
+      if (result.status === "complete") complete += 1;
+      else if (result.status === "partial") partial += 1;
+      else if (result.status === "failed") failed += 1;
+      else skipped += 1;
+    } catch (failure) {
+      const errorCode = failure instanceof Error && /^[A-Z0-9_]{1,80}$/.test(failure.message) ? failure.message : "TRANSLATION_BATCH_FAILED";
+      const { error: releaseError } = await db.rpc("fail_global_product_translation_claim", { p_product_id: row.product_id, p_error_code: errorCode });
+      if (releaseError) console.error("matjark_global_product_translation", JSON.stringify({ operation: "release_failed_claim", dbCode: releaseError.code ?? "UNKNOWN" }));
+      console.error("matjark_global_product_translation", JSON.stringify({ operation: "legacy_batch", dbCode: errorCode }));
+      failed += 1;
+    }
+  }
+  revalidatePath("/admin/dropshipping/localization");
+  revalidatePath("/admin/dropshipping/products");
+  return { ok: true, message: rows?.length ? `انتهت الدفعة: ${complete} مكتمل، ${partial} جزئي، ${failed} فشل، ${skipped} تخطٍ.` : "لا توجد منتجات إضافية في هذه الدفعة.", processed: rows?.length ?? 0, complete, partial, failed };
+}
+
+export async function translateLegacyGlobalProduct(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/localization");
+  const productId = text(form, "product_id", 40);
+  if (!/^[0-9a-f-]{36}$/i.test(productId)) return { ok: false, message: "معرّف المنتج غير صالح." };
+  try {
+    const result = await translateGlobalProductRow(db, productId);
+    revalidatePath("/admin/dropshipping/localization");
+    revalidatePath(`/admin/dropshipping/products/${productId}`);
+    return { ok: result.status !== "failed", message: result.status === "complete" ? "اكتملت الترجمة مع الحفاظ على الحقول العربية الموجودة." : result.status === "partial" ? "حُفظت ترجمة جزئية؛ أعد المحاولة بعد معالجة الحقول المتبقية." : result.status === "failed" ? "تعذرت الترجمة؛ بقي الأصل محفوظًا ويمكن إعادة المحاولة." : "المنتج يجري ترجمته حاليًا أو اكتملت ترجمته." };
+  } catch (error) {
+    const code = error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : "TRANSLATION_FAILED";
+    const { error: releaseError } = await db.rpc("fail_global_product_translation_claim", { p_product_id: productId, p_error_code: code });
+    if (releaseError) console.error("matjark_global_product_translation", JSON.stringify({ operation: "release_failed_claim", dbCode: releaseError.code ?? "UNKNOWN" }));
+    return { ok: false, message: code === "TRANSLATION_MIGRATION_REQUIRED" ? "طبّق Migration 0126 أولًا." : "تعذر ترجمة المنتج. لم تُحذف بيانات المصدر." };
+  }
+}
+
+export async function saveProductTranslationSettings(form: FormData) {
+  const { user } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/localization");
+  const admin = createAdminClient();
+  const key = text(form, "deepl_auth_key", 512);
+  const endpoint = text(form, "endpoint", 200);
+  if (!admin) return { ok: false, message: "خدمة إعدادات الترجمة الآمنة غير متاحة." };
+  if (key.length < 8 || /[\r\n\u0000]/u.test(key)
+    || !["https://api.deepl.com/v2/translate", "https://api-free.deepl.com/v2/translate"].includes(endpoint)) {
+    return { ok: false, message: "أدخل مفتاح DeepL صالحًا واختر نقطة نهاية معتمدة." };
+  }
+  try {
+    const ciphertext = encryptProviderSecret(key);
+    if (!ciphertext) return { ok: false, message: "لم يُحفظ المفتاح لأنه فارغ." };
+    const { error } = await admin.from("global_translation_settings").upsert({
+      id: "product_localization",
+      ciphertext: `\\x${ciphertext.toString("hex")}`,
+      endpoint,
+      updated_by: user.id,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "id" });
+    if (error) {
+      console.error("matjark_product_translation_settings", JSON.stringify({ operation: "save_settings", dbCode: error.code ?? "UNKNOWN" }));
+      return { ok: false, message: error.code === "42P01" || error.code === "PGRST205" ? "طبّق Migration 0126 قبل حفظ بيانات مزود الترجمة." : "تعذر حفظ بيانات الترجمة المشفرة." };
+    }
+    revalidatePath("/admin/dropshipping/localization");
+    return { ok: true, message: "حُفظ مفتاح DeepL مشفرًا على الخادم. لن يظهر المفتاح مرة أخرى في الواجهة." };
+  } catch (error) {
+    const code = error instanceof Error && /^DROPSHIPPING_ENCRYPTION_KEY_[A-Z]+$/.test(error.message) ? error.message : "TRANSLATION_SETTINGS_SAVE_FAILED";
+    return { ok: false, message: code === "DROPSHIPPING_ENCRYPTION_KEY_MISSING" || code === "DROPSHIPPING_ENCRYPTION_KEY_INVALID" ? "لا يمكن حفظ المفتاح قبل ضبط مفتاح تشفير التكاملات على الخادم." : "تعذر حفظ إعدادات الترجمة المشفرة." };
+  }
+}
+
+export async function removeProductTranslationSettings() {
+  await requireAdminPermission("catalog.manage", "/admin/dropshipping/localization");
+  const admin = createAdminClient();
+  if (!admin) return { ok: false, message: "خدمة إعدادات الترجمة الآمنة غير متاحة." };
+  const { error } = await admin.from("global_translation_settings").delete().eq("id", "product_localization");
+  if (error) return { ok: false, message: "تعذر حذف مفتاح DeepL المخزن. إعداد البيئة يبقى متاحًا كبديل." };
+  revalidatePath("/admin/dropshipping/localization");
+  return { ok: true, message: "حُذف المفتاح المشفر من قاعدة البيانات. سيُستخدم مفتاح البيئة إن كان مضبوطًا." };
 }
 
 export async function updateGlobalProductSupplyCosts(form: FormData) {

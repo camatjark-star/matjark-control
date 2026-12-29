@@ -4,6 +4,7 @@ import { ArrowRight, PackagePlus } from "lucide-react";
 import { requireAdminPermission } from "@/lib/auth";
 import { localized, safeRemoteImage } from "@/lib/marketplace";
 import { GlobalProductStatusForm } from "@/components/admin/dropshipping-forms";
+import { GlobalImportListsPanel, GlobalImportListProductActions } from "@/components/admin/global-import-lists-panel";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,7 @@ const filters = [
   ["all", "الكل"], ["review", "قيد المراجعة"], ["approved", "معتمد"],
   ["published", "منشور"], ["unpublished", "غير منشور"], ["rejected", "مرفوض"], ["unavailable", "غير متوفر"],
 ] as const;
-type SearchParams = { q?: string; status?: string; page?: string };
+type SearchParams = { q?: string; status?: string; page?: string; list?: string };
 
 export default async function GlobalDropshippingProductsPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/products");
@@ -26,10 +27,30 @@ export default async function GlobalDropshippingProductsPage({ searchParams }: {
   const rawPage = Number(params.page ?? 1);
   const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
   const pageSize = 20;
+  const { data: listRows, error: listsError } = await db.from("global_import_lists")
+    .select("id,name,status,items:global_import_list_products(count)").order("created_at", { ascending: false });
+  const lists = (listRows ?? []).map(row => ({
+    id: row.id,
+    name: row.name,
+    status: row.status,
+    product_count: Array.isArray(row.items) ? Number((row.items[0] as { count?: number } | undefined)?.count ?? 0) : 0,
+  }));
+  const selectedList = lists.find(list => list.id === String(params.list ?? "")) ?? null;
+  let listProductIds: string[] | null = null;
+  if (selectedList) {
+    const { data: listItems, error: listItemsError } = await db.from("global_import_list_products")
+      .select("product_id").eq("list_id", selectedList.id).order("added_at", { ascending: false });
+    listProductIds = listItemsError ? [] : (listItems ?? []).map(item => item.product_id);
+  }
+  const { data: importAttempts, error: attemptsError } = selectedList
+    ? await db.from("global_product_import_attempts").select("id,external_product_id,status,error_code,created_at")
+      .eq("list_id", selectedList.id).order("created_at", { ascending: false }).limit(20)
+    : { data: null, error: null };
 
   let query = db.from("global_product_sources")
     .select("product_id,provider_id,external_product_id,source_status,supplier_currency,supplier_cost,international_shipping_cost,fx_rate,known_fees,landed_cost_snapshot,sale_price_snapshot,synced_stock,last_synced_at,created_at,product:products!global_product_sources_product_id_fkey(id,slug,name,images,price,discount_price,stock_quantity,is_available,category_id,global_store_id),supplier:global_dropship_suppliers!global_product_sources_supplier_id_fkey(display_name)", { count: "exact" })
     .order("created_at", { ascending: false });
+  if (listProductIds !== null) query = query.in("product_id", listProductIds.length ? listProductIds : ["00000000-0000-0000-0000-000000000000"]);
   if (status === "unavailable") query = query.lte("synced_stock", 0);
   else if (status === "unpublished") query = query.neq("source_status", "published");
   else if (status !== "all") query = query.eq("source_status", status);
@@ -54,6 +75,7 @@ export default async function GlobalDropshippingProductsPage({ searchParams }: {
     const search = new URLSearchParams();
     if (queryText) search.set("q", queryText);
     if (nextStatus !== "all") search.set("status", nextStatus);
+    if (selectedList) search.set("list", selectedList.id);
     if (nextPage > 1) search.set("page", String(nextPage));
     const value = search.toString();
     return `/admin/dropshipping/products${value ? `?${value}` : ""}`;
@@ -66,8 +88,11 @@ export default async function GlobalDropshippingProductsPage({ searchParams }: {
         <h1 className="mt-2 text-2xl font-black">المنتجات المستوردة</h1>
         <p className="mt-1 text-sm text-[var(--muted)]">المنتجات المحفوظة تظهر هنا للمراجعة؛ النشر في المتجر خطوة منفصلة.</p>
       </div>
-      <Link href="/admin/dropshipping/products/new" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[var(--brand-orange)] px-4 text-sm font-bold text-white"><PackagePlus size={17}/>استيراد منتج</Link>
+      <div className="flex flex-wrap gap-2"><Link href="/admin/dropshipping/localization" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-[var(--line)] px-4 text-sm font-bold">متابعة التعريب</Link><Link href="/admin/dropshipping/products/new" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[var(--brand-orange)] px-4 text-sm font-bold text-white"><PackagePlus size={17}/>استيراد منتج</Link></div>
     </header>
+
+    {listsError ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-xs text-orange-900">تعذر تحميل قوائم الاستيراد. تحقق من تطبيق Migration 0126.</p> : <GlobalImportListsPanel lists={lists} selectedListId={selectedList?.id}/>}
+    {selectedList && !attemptsError && importAttempts?.length ? <section className="grid gap-2 rounded-xl border border-[var(--line)] bg-white p-3"><h2 className="text-sm font-black">آخر محاولات الاستيراد · {selectedList.name}</h2><div className="grid gap-1 sm:grid-cols-2 lg:grid-cols-3"><span className="rounded-lg bg-[var(--surface)] p-2 text-xs">ناجحة: {importAttempts.filter(item => item.status === "imported").length}</span><span className="rounded-lg bg-[var(--surface)] p-2 text-xs">مكررة: {importAttempts.filter(item => item.status === "duplicate").length}</span><span className="rounded-lg bg-[var(--surface)] p-2 text-xs">فاشلة: {importAttempts.filter(item => item.status === "failed").length}</span></div><div className="grid gap-1">{importAttempts.slice(0, 6).map(attempt => <div key={attempt.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] p-2 text-[10px]"><span dir="ltr">{attempt.external_product_id}</span><span>{attempt.status}{attempt.error_code ? ` · ${attempt.error_code}` : ""}</span>{attempt.status === "failed" && selectedList ? <Link href={`/admin/dropshipping/products/new?list=${encodeURIComponent(selectedList.id)}&external_product_id=${encodeURIComponent(attempt.external_product_id)}`} className="font-bold text-[var(--brand-orange)]">إعادة فتح التفاصيل</Link> : null}</div>)}</div></section> : null}
 
     <form method="get" className="grid gap-2 sm:grid-cols-[minmax(12rem,1fr)_12rem_auto]">
       <label className="grid gap-1 text-xs font-bold">بحث باسم المنتج<input name="q" defaultValue={queryText} maxLength={100} className="min-h-10 rounded-lg border border-[var(--line)] bg-white px-3"/></label>
@@ -96,7 +121,7 @@ export default async function GlobalDropshippingProductsPage({ searchParams }: {
             <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs"><span>تكلفة المورد: <b dir="ltr">{row.supplier_currency} {Number(row.supplier_cost).toFixed(2)}</b></span><span>سعر البيع: <b>{effectivePrice.toFixed(2)} EGP</b></span><span>الربح المتوقع: <b>{(effectivePrice - Number(row.landed_cost_snapshot)).toFixed(2)} EGP</b></span><span>المخزون: <b>{row.synced_stock}</b></span></div>
             <p className="mt-1 text-[10px] text-[var(--muted)]">متجر التصنيف: {globalStore?.categoryName ? localized(globalStore.categoryName as never) : "غير معيّن"} · {product?.is_available ? "ظاهر للمتجر" : "غير منشور"} · استيراد {new Date(row.created_at).toLocaleDateString("ar-EG")}</p>
           </div>
-          <div className="grid gap-2 sm:min-w-40"><GlobalProductStatusForm productId={row.product_id} currentStatus={row.source_status}/><Link href={`/admin/dropshipping/products/${row.product_id}`} className="inline-flex min-h-10 items-center justify-center rounded-lg border border-[var(--line)] px-3 text-xs font-bold">مراجعة التفاصيل</Link>{globalStore?.id ? <Link href={`/admin/dropshipping/stores/${globalStore.id}`} className="inline-flex min-h-9 items-center justify-center rounded-lg px-3 text-[11px] font-bold text-[var(--muted)]">فتح متجر التصنيف</Link> : null}</div>
+          <div className="grid gap-2 sm:min-w-40"><GlobalProductStatusForm productId={row.product_id} currentStatus={row.source_status}/><Link href={`/admin/dropshipping/products/${row.product_id}`} className="inline-flex min-h-10 items-center justify-center rounded-lg border border-[var(--line)] px-3 text-xs font-bold">مراجعة التفاصيل</Link>{globalStore?.id ? <Link href={`/admin/dropshipping/stores/${globalStore.id}`} className="inline-flex min-h-9 items-center justify-center rounded-lg px-3 text-[11px] font-bold text-[var(--muted)]">فتح متجر التصنيف</Link> : null}{selectedList ? <GlobalImportListProductActions productId={row.product_id} currentListId={selectedList.id} lists={lists}/> : null}</div>
         </article>;
       })}</div>
       <footer className="flex items-center justify-between gap-3 text-xs"><span>{total} منتج · الصفحة {safePage} من {totalPages}</span><div className="flex gap-2"><Link aria-disabled={safePage <= 1} href={href(status, Math.max(1, safePage - 1))} className={`rounded-lg border border-[var(--line)] px-3 py-2 font-bold ${safePage <= 1 ? "pointer-events-none opacity-40" : ""}`}>السابق</Link><Link aria-disabled={safePage >= totalPages} href={href(status, Math.min(totalPages, safePage + 1))} className={`rounded-lg border border-[var(--line)] px-3 py-2 font-bold ${safePage >= totalPages ? "pointer-events-none opacity-40" : ""}`}>التالي</Link></div></footer>

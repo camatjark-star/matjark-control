@@ -6,6 +6,11 @@ export type AliExpressProductVariant = {
   stock: number | null;
 };
 
+export type AliExpressProductSpecification = {
+  name: string;
+  value: string;
+};
+
 export type AliExpressProduct = {
   id: string;
   name: string;
@@ -18,6 +23,7 @@ export type AliExpressProduct = {
   category: string | null;
   stock: number | null;
   variants: AliExpressProductVariant[];
+  specifications: AliExpressProductSpecification[];
   raw: Record<string, unknown>;
 };
 
@@ -87,6 +93,22 @@ function findVariants(source: Record<string, unknown>): AliExpressProductVariant
   return Array.isArray(rows) ? rows.map(normalizeVariant).filter((item): item is AliExpressProductVariant => Boolean(item)).slice(0, 100) : [];
 }
 
+function findSpecifications(source: Record<string, unknown>): AliExpressProductSpecification[] {
+  const raw = valueFor(source, "product_specs", "product_specification", "specifications", "attributes", "product_attributes", "product_properties");
+  const entries = Array.isArray(raw)
+    ? raw
+    : record(raw)
+      ? Object.entries(raw as Record<string, unknown>).map(([name, value]) => ({ name, value }))
+      : [];
+  return entries.flatMap(entry => {
+    const row = record(entry);
+    if (!row) return [];
+    const name = text(valueFor(row, "name", "attr_name", "attribute_name", "property_name", "key", "label"));
+    const value = text(valueFor(row, "value", "attr_value", "attribute_value", "property_value", "val"));
+    return name && value ? [{ name: name.slice(0, 300), value: value.slice(0, 2000) }] : [];
+  }).slice(0, 100);
+}
+
 export function normalizeAliExpressProducts(response: unknown): AliExpressProduct[] {
   return findProductObjects(response).flatMap(source => {
     const id = text(valueFor(source, "product_id", "productId", "id"));
@@ -95,7 +117,7 @@ export function normalizeAliExpressProducts(response: unknown): AliExpressProduc
     const stockValue = Number(valueFor(source, "product_stock", "stock", "inventory", "quantity"));
     const rawPrice = text(valueFor(source, "target_sale_price", "targetSalePrice", "sale_price", "product_price", "price"));
     const rawCurrency = text(valueFor(source, "target_sale_price_currency", "targetSalePriceCurrency", "currency"));
-    const knownFields = new Set(["product_id", "product_title", "title", "name", "product_detail_url", "product_url", "url", "product_main_image_url", "image_url", "image", "images", "product_images", "target_sale_price", "target_sale_price_currency", "sale_price", "product_price", "price", "currency", "sku", "product_sku", "product_description", "description", "product_detail", "category_name", "first_level_category_name", "product_stock", "stock", "inventory", "quantity", "ae_item_sku_info_dtos", "sku_info", "skuinfo", "skus", "variants", "options"]);
+    const knownFields = new Set(["product_id", "product_title", "title", "name", "product_detail_url", "product_url", "url", "product_main_image_url", "image_url", "image", "images", "product_images", "target_sale_price", "target_sale_price_currency", "sale_price", "product_price", "price", "currency", "sku", "product_sku", "product_description", "description", "product_detail", "category_name", "first_level_category_name", "product_stock", "stock", "inventory", "quantity", "ae_item_sku_info_dtos", "sku_info", "skuinfo", "skus", "variants", "options", "product_specs", "product_specification", "specifications", "attributes", "product_attributes", "product_properties"]);
     const safeRaw = Object.fromEntries(Object.entries(source).filter(([key]) => knownFields.has(key.toLowerCase())));
     return [{
       id,
@@ -109,6 +131,7 @@ export function normalizeAliExpressProducts(response: unknown): AliExpressProduc
       category: text(valueFor(source, "category_name", "first_level_category_name")),
       stock: Number.isInteger(stockValue) && stockValue >= 0 ? stockValue : null,
       variants: findVariants(source),
+      specifications: findSpecifications(source),
       raw: safeRaw,
     }];
   }).slice(0, 100);
