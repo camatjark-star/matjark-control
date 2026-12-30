@@ -16,6 +16,8 @@ const adminItems: { label: string; href: string; Icon: LucideIcon; permission?: 
   { label: "المتاجر", href: "/admin/stores", Icon: Store, permission: "stores.manage" },
   { label: "المنتجات", href: "/admin/products", Icon: Package, permission: "catalog.manage" },
   { label: "الدروب شيبنج العالمي", href: "/admin/dropshipping", Icon: Package, permission: "catalog.manage" },
+  { label: "الدروبشيبنج المحلي", href: "/admin/local-dropshipping", Icon: Package, permission: "catalog.manage" },
+  { label: "المنتجات المحلية", href: "/admin/local-dropshipping/products", Icon: Package, permission: "catalog.manage" },
   { label: "تكاملات الموردين", href: "/admin/integrations", Icon: Shield, permission: "system.manage" },
   { label: "استيراد وتصدير المنتجات", href: "/admin/products/import-export", Icon: FileSpreadsheet, permission: "catalog.manage" },
   { label: "سوق المستعمل", href: "/admin/used-market", Icon: Tag, permission: "used_listings.manage" },
@@ -44,6 +46,7 @@ const adminItems: { label: string; href: string; Icon: LucideIcon; permission?: 
 const merchantItems: { label: string; href: string; Icon: LucideIcon }[] = [
   { label: "نظرة عامة", href: "/merchant", Icon: LayoutDashboard },
   { label: "المنتجات", href: "/merchant/products", Icon: Package },
+  { label: "الدروبشيبنج المحلي", href: "/merchant/supplier-products", Icon: Package },
   { label: "التصنيفات", href: "/merchant/categories", Icon: ListTree },
   { label: "الطلبات", href: "/merchant/orders", Icon: ClipboardList },
   { label: "الإشعارات", href: "/merchant/notifications", Icon: Activity },
@@ -87,7 +90,9 @@ export function DashboardSidebar({ kind, permissions = ["*"], isOwner = false, i
   const nav = (
     <nav aria-label={title} className="grid gap-1">
       {items.length ? items.map(({ label, href, Icon }) => {
-        const matchesPath = href === (kind === "admin" ? "/admin" : "/merchant")
+        const exactMatch = href === (kind === "admin" ? "/admin" : "/merchant")
+          || href === "/admin/local-dropshipping";
+        const matchesPath = exactMatch
           ? pathname === href
           : pathname === href || pathname.startsWith(`${href}/`);
         const active = matchesPath && !(kind === "admin" && href === "/admin/products" && pathname.startsWith("/admin/products/import-export"));

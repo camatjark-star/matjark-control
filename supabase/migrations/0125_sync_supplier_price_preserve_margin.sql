@@ -1,5 +1,4 @@
 begin;
-
 create or replace function public.sync_global_supplier_prices(
   p_product_id uuid,
   p_supplier_cost numeric,
@@ -188,9 +187,7 @@ begin
   return true;
 end;
 $$;
-
 revoke all on function public.sync_global_supplier_prices(uuid,numeric,jsonb) from public,anon;
 grant execute on function public.sync_global_supplier_prices(uuid,numeric,jsonb) to authenticated;
-
 notify pgrst,'reload schema';
 commit;

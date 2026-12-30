@@ -16,6 +16,10 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.redirect(new URL("/login?next=/admin/dropshipping", request.url));
   const { data: profile } = await db.from("profiles").select("role,is_active").eq("id", user.id).maybeSingle();
   if (!profile?.is_active || !["admin", "super_admin"].includes(profile.role)) return NextResponse.redirect(new URL("/admin/dropshipping?integration=denied", request.url));
+  if (profile.role !== "super_admin") {
+    const { data: allowed } = await db.rpc("has_staff_permission", { p_permission: "catalog.manage" });
+    if (allowed !== true) return NextResponse.redirect(new URL("/admin/dropshipping?integration=denied", request.url));
+  }
   const admin = createAdminClient();
   if (!admin) return NextResponse.redirect(new URL("/admin/dropshipping?integration=service-unavailable", request.url));
   const { data: account } = await admin.from("global_supplier_accounts").select("id,ciphertext").eq("provider_id", "aliexpress").is("deleted_at", null).order("updated_at", { ascending: false }).limit(1).maybeSingle();

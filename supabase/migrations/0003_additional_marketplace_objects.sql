@@ -1,1 +1,0 @@
--- Existing public schema snapshot as of this baseline is included in 0001_initial.sql.

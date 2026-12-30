@@ -1,12 +1,9 @@
 begin;
-
 insert into public.app_settings(key,value)
 values('global_shipping.customer_charge_rate_percent','70'::jsonb)
 on conflict(key) do nothing;
-
 alter table public.global_fulfillments
   add column if not exists origin_country_snapshot text;
-
 create table if not exists public.global_order_shipping_groups (
   parent_order_id uuid not null references public.parent_orders(id) on delete cascade,
   origin_country text not null check (origin_country ~ '^[A-Z]{2}$'),
@@ -16,7 +13,6 @@ create table if not exists public.global_order_shipping_groups (
   created_at timestamptz not null default now(),
   primary key(parent_order_id,origin_country)
 );
-
 alter table public.global_order_shipping_groups enable row level security;
 revoke all on public.global_order_shipping_groups from anon,authenticated;
 grant select on public.global_order_shipping_groups to authenticated;
@@ -38,7 +34,6 @@ create policy global_order_shipping_groups_customer_read
         )
       )
   ));
-
 create or replace function public.calculate_global_customer_shipping_fee(
   p_supplier_shipping_egp numeric,
   p_rate_percent numeric
@@ -58,7 +53,6 @@ end;
 $$;
 revoke all on function public.calculate_global_customer_shipping_fee(numeric,numeric)
   from public,anon,authenticated;
-
 create or replace function public.get_global_shipping_charge_rate()
 returns numeric
 language plpgsql
@@ -84,7 +78,6 @@ end;
 $$;
 revoke all on function public.get_global_shipping_charge_rate() from public,anon;
 grant execute on function public.get_global_shipping_charge_rate() to authenticated;
-
 create or replace function public.set_global_shipping_charge_rate(p_rate_percent numeric)
 returns boolean
 language plpgsql
@@ -119,7 +112,6 @@ end;
 $$;
 revoke all on function public.set_global_shipping_charge_rate(numeric) from public,anon;
 grant execute on function public.set_global_shipping_charge_rate(numeric) to authenticated;
-
 do $$
 declare
   v_function regprocedure:='public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure;
@@ -339,6 +331,5 @@ begin
   execute v_updated;
 end;
 $$;
-
 notify pgrst,'reload schema';
 commit;

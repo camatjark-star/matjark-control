@@ -21,7 +21,7 @@ export async function uploadPaymentReceiptFile(file: File, orderId: string, paym
   });
   if (uploadError) return { ok: false, message: "تعذر رفع الإيصال. تحقق من اتصالك ثم أعد المحاولة." };
 
-  const { error } = await db.rpc("submit_payment_receipt", { p_order_id: orderId, p_storage_path: path });
+  const { error } = await db.rpc("submit_payment_receipt", { p_order_id: orderId, p_payment_id: paymentId, p_storage_path: path });
   if (error) return { ok: false, message: "تم رفع الصورة لكن تعذر تسجيلها للطلب. أعد المحاولة أو تواصل مع الدعم." };
   return { ok: true };
 }

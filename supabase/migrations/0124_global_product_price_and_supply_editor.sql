@@ -1,5 +1,4 @@
 begin;
-
 create or replace function public.update_global_product_pricing_and_supply_costs(
   p_product_id uuid,
   p_shipping_cost numeric,
@@ -202,9 +201,7 @@ begin
   return true;
 end;
 $$;
-
 revoke all on function public.update_global_product_pricing_and_supply_costs(uuid,numeric,numeric,numeric,numeric,text) from public,anon;
 grant execute on function public.update_global_product_pricing_and_supply_costs(uuid,numeric,numeric,numeric,numeric,text) to authenticated;
-
 notify pgrst,'reload schema';
 commit;

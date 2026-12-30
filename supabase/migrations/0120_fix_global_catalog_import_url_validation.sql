@@ -1,5 +1,4 @@
 begin;
-
 create or replace function public.is_safe_global_https_url(
   p_url text,
   p_max_length integer,
@@ -21,10 +20,8 @@ as $$
       or position('@' in split_part(substring(p_url from 9), '/', 1))=0
     );
 $$;
-
 revoke all on function public.is_safe_global_https_url(text,integer,boolean)
   from public,anon,authenticated;
-
 do $$
 declare
   v_definition text;
@@ -55,5 +52,4 @@ begin
   execute v_updated;
 end;
 $$;
-
 commit;

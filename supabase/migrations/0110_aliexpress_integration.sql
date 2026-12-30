@@ -1,5 +1,4 @@
 begin;
-
 -- AliExpress integration state. Apply only to an isolated/test database first.
 create table if not exists public.global_supplier_accounts (
   id uuid primary key default gen_random_uuid(),
@@ -25,7 +24,6 @@ create index if not exists global_supplier_accounts_provider_status_idx
   on public.global_supplier_accounts(provider_id,status) where deleted_at is null;
 alter table public.global_supplier_accounts enable row level security;
 revoke all on public.global_supplier_accounts from anon,authenticated;
-
 create table if not exists public.global_supplier_oauth_states (
   id uuid primary key default gen_random_uuid(),
   provider_id text not null references public.global_dropship_providers(id) on delete cascade,
@@ -41,7 +39,6 @@ create table if not exists public.global_supplier_oauth_states (
 -- Keep OAuth state server-only.
 alter table public.global_supplier_oauth_states enable row level security;
 revoke all on public.global_supplier_oauth_states from anon,authenticated;
-
 create table if not exists public.global_supplier_integration_audit (
   id uuid primary key default gen_random_uuid(),
   provider_id text not null references public.global_dropship_providers(id) on delete cascade,
@@ -55,7 +52,6 @@ create index if not exists global_supplier_integration_audit_provider_created_id
   on public.global_supplier_integration_audit(provider_id,created_at desc);
 alter table public.global_supplier_integration_audit enable row level security;
 revoke all on public.global_supplier_integration_audit from anon,authenticated;
-
 create table if not exists public.global_supplier_webhooks (
   id uuid primary key default gen_random_uuid(),
   provider_id text not null references public.global_dropship_providers(id) on delete cascade,
@@ -70,7 +66,6 @@ create table if not exists public.global_supplier_webhooks (
 );
 alter table public.global_supplier_webhooks enable row level security;
 revoke all on public.global_supplier_webhooks from anon,authenticated;
-
 -- Status-only RPC: never grants authenticated access to ciphertext or refresh tokens.
 create or replace function public.get_aliexpress_integration_status()
 returns table(status text,account_label text,expires_at timestamptz,refresh_expires_at timestamptz,updated_at timestamptz)
@@ -89,10 +84,8 @@ end;
 $$;
 revoke all on function public.get_aliexpress_integration_status() from public,anon;
 grant execute on function public.get_aliexpress_integration_status() to authenticated;
-
 update public.global_dropship_providers
 set integration_status='awaiting_access',
     public_status_message='بانتظار اعتماد AliExpress الرسمي وبيانات OAuth؛ لا توجد حالة اتصال حية مؤكدة.'
 where id='aliexpress';
-
 commit;

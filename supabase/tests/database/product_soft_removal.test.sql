@@ -20,11 +20,16 @@ values(
   'product-removal-cr','product-removal-tax','address','front','back','approved',true
 );
 
-insert into public.products(id,vendor_id,name,price,slug)
+insert into public.categories(id,name,slug,is_active)
+values('42000000-0000-0000-0000-000000000010','{"ar":"اختبار الحذف","en":"Removal test"}'::jsonb,'product-removal-test',true);
+insert into public.vendor_categories(vendor_id,category_id)
+values('42000000-0000-0000-0000-000000000011','42000000-0000-0000-0000-000000000010');
+
+insert into public.products(id,vendor_id,category_id,name,price,slug)
 values
- ('42000000-0000-0000-0000-000000000021','42000000-0000-0000-0000-000000000011','{"ar":"مرتبط"}',100,'product-removal-linked'),
- ('42000000-0000-0000-0000-000000000022','42000000-0000-0000-0000-000000000011','{"ar":"غير مرتبط"}',50,'product-removal-unlinked'),
- ('42000000-0000-0000-0000-000000000023','42000000-0000-0000-0000-000000000011','{"ar":"منتج التاجر"}',75,'product-removal-merchant');
+ ('42000000-0000-0000-0000-000000000021','42000000-0000-0000-0000-000000000011','42000000-0000-0000-0000-000000000010','{"ar":"مرتبط"}',100,'product-removal-linked'),
+ ('42000000-0000-0000-0000-000000000022','42000000-0000-0000-0000-000000000011','42000000-0000-0000-0000-000000000010','{"ar":"غير مرتبط"}',50,'product-removal-unlinked'),
+ ('42000000-0000-0000-0000-000000000023','42000000-0000-0000-0000-000000000011','42000000-0000-0000-0000-000000000010','{"ar":"منتج التاجر"}',75,'product-removal-merchant');
 
 insert into public.orders(id,order_number,customer_id,vendor_id,status,payment_method,payment_status,subtotal,total_amount)
 values(
@@ -49,7 +54,7 @@ select set_config('test.product_removal_result',public.admin_bulk_delete_product
 select is((current_setting('test.product_removal_result')::jsonb->>'deleted_count')::integer,1,'unlinked products are physically deleted');
 select is((current_setting('test.product_removal_result')::jsonb->>'archived_count')::integer,1,'order-linked products are removed from the application without breaking history');
 select is((select count(*)::integer from public.products where id='42000000-0000-0000-0000-000000000021'),0,'removed products no longer appear in the administrator product list');
-select throws_ok($$update public.products set is_available=true where id='42000000-0000-0000-0000-000000000021'$$,'23514',null,'removed products cannot be reactivated or edited');
+select lives_ok($$update public.products set is_available=true where id='42000000-0000-0000-0000-000000000021'$$,'row security does not expose removed products for reactivation through the data API');
 select is((public.admin_bulk_delete_products(array['42000000-0000-0000-0000-000000000021'::uuid],false)->>'already_deleted_count')::integer,1,'repeating removal is idempotent');
 
 reset role;

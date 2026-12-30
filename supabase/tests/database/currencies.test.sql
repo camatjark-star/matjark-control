@@ -1,6 +1,22 @@
 begin;
 select plan(13);
 
+insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_user_meta_data,created_at,updated_at)
+values('61000000-0000-4000-8000-000000000001','authenticated','authenticated','currency-fixture@example.test','test',now(),'{}',now(),now());
+insert into public.profiles(id,email,full_name,role,is_active)
+values('61000000-0000-4000-8000-000000000001','currency-fixture@example.test','Currency Fixture','vendor',true)
+on conflict(id) do update set role='vendor',is_active=true;
+insert into public.currencies(code,name_ar,name_en,symbol,decimal_places,rate_to_base,is_active,is_default,is_base)
+values('USD','دولار قديم','Legacy dollar','$',2,null,false,false,false)
+on conflict(code) do nothing;
+insert into public.wallets(user_id,currency,balance)
+values('61000000-0000-4000-8000-000000000001','USD',12)
+on conflict(user_id) do update set currency=excluded.currency,balance=excluded.balance,exchange_rate_to_base=null;
+insert into public.vendors(id,owner_id,business_name,owner_name,phone,email,commercial_register,tax_number,store_address,national_id_front_url,national_id_back_url,status,is_open)
+values('61000000-0000-4000-8000-000000000011','61000000-0000-4000-8000-000000000001','Currency Fixture Store','Currency Fixture','01000000000','currency-fixture@example.test','currency-fixture-cr','currency-fixture-tax','address','front','back','approved',true);
+insert into public.merchant_ledger_entries(vendor_id,entry_type,net_amount,currency,created_by)
+values('61000000-0000-4000-8000-000000000011','adjustment',5,'EGP','61000000-0000-4000-8000-000000000001');
+
 select is((select rate_to_base from public.currencies where code='EGP'),1::numeric,'EGP is fixed at the base rate');
 select ok((select is_active and is_default and is_base from public.currencies where code='EGP'),'EGP remains active, default, and base');
 select ok(not (select is_active or is_default or is_base from public.currencies where code='USD'),'legacy USD wallet currency is retained without an invented rate');

@@ -82,17 +82,25 @@ export async function GET(request: NextRequest) {
       updated_by: actorId,
       updated_at: new Date().toISOString(),
     };
-    const { data: existingAccount } = await admin.from("global_supplier_accounts").select("id").eq("provider_id", "aliexpress").is("deleted_at", null).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+    const { data: existingAccount, error: existingAccountError } = await admin.from("global_supplier_accounts").select("id").eq("provider_id", "aliexpress").is("deleted_at", null).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+    if (existingAccountError) throw existingAccountError;
     const accountResult = existingAccount
       ? await admin.from("global_supplier_accounts").update(accountPayload).eq("id", existingAccount.id)
       : await admin.from("global_supplier_accounts").insert(accountPayload);
     const accountError = accountResult.error;
     if (accountError) throw accountError;
-    await admin.from("global_dropship_providers").update({ integration_status: "connected", public_status_message: "تم إكمال تفويض OAuth؛ يلزم اختبار API رسمي قبل إعلان أي استيراد جاهز.", last_verified_at: new Date().toISOString(), last_error_code: null }).eq("id", "aliexpress");
-    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: actorId, event_type: "oauth_callback", outcome: "success", metadata: {} });
+    const { data: savedProvider, error: providerSaveError } = await admin.from("global_dropship_providers").update({
+      integration_status: "credentials_saved",
+      public_status_message: "اكتمل OAuth وحُفظ التوكن؛ لم يُختبر Product API بعد.",
+      last_verified_at: null,
+      last_error_code: null,
+    }).eq("id", "aliexpress").select("id").maybeSingle();
+    if (providerSaveError || !savedProvider) throw providerSaveError ?? new Error("ALIEXPRESS_PROVIDER_STATUS_ROW_MISSING");
+    const { error: auditError } = await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: actorId, event_type: "oauth_callback", outcome: "success", metadata: {} });
+    const integrationResult = auditError ? "oauth-saved-audit-failed" : "oauth-saved";
     const response = user
-      ? redirect("connected")
-      : NextResponse.redirect(new URL(`/login?next=${encodeURIComponent("/admin/dropshipping?integration=connected")}`, request.url));
+      ? redirect(integrationResult)
+      : NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(`/admin/dropshipping?integration=${integrationResult}`)}`, request.url));
     return clearOAuthCookies(response);
   } catch (error) {
     const code = error instanceof AliExpressIntegrationError

@@ -1,5 +1,5 @@
 -- Extend the existing global dropshipping provider registry. This migration is
--- additive, guarded, and must be applied only to an isolated/test database
+-- additive, idempotent, and must be applied only to an isolated/test database
 -- until it has been reviewed for the target deployment.
 do $$
 declare
@@ -73,14 +73,12 @@ begin
   execute v_updated;
 end;
 $$;
-
 insert into public.global_dropship_providers(id, display_name, integration_status, capabilities, public_status_message)
 values
   ('cj','CJdropshipping','awaiting_access','{}'::jsonb,'يلزم حفظ API Key من صفحة API في حساب CJ ثم اختبار اتصال فعلي.'),
   ('1688','1688','awaiting_access','{}'::jsonb,'بانتظار اعتماد موفر وواجهة API رسمية.'),
   ('temu','Temu','awaiting_access','{}'::jsonb,'بانتظار اعتماد موفر وواجهة API رسمية.')
 on conflict (id) do nothing;
-
 create or replace function public.set_global_provider_connection_status(
   p_provider_id text,
   p_status text,
@@ -125,7 +123,6 @@ end;
 $$;
 revoke all on function public.set_global_provider_connection_status(text,text,text) from public,anon;
 grant execute on function public.set_global_provider_connection_status(text,text,text) to authenticated;
-
 create or replace function public.remove_global_provider_credential(p_provider_id text)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare v_actor uuid := auth.uid();
@@ -148,7 +145,6 @@ end;
 $$;
 revoke all on function public.remove_global_provider_credential(text) from public,anon;
 grant execute on function public.remove_global_provider_credential(text) to authenticated;
-
 -- Saving a replacement key invalidates the previous Connected claim until a
 -- fresh authenticated business request succeeds.
 create or replace function public.save_global_provider_credential(p_provider_id text,p_ciphertext text)
@@ -178,7 +174,6 @@ end;
 $$;
 revoke all on function public.save_global_provider_credential(text,text) from public,anon;
 grant execute on function public.save_global_provider_credential(text,text) to authenticated;
-
 -- A CJ product imported through its API cannot be published if any stocked
 -- variant lacks an unexpired, server-issued quote that is stored with its cost.
 create or replace function public.guard_cj_global_shipping_quote()

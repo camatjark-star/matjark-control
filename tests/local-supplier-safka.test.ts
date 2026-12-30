@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSafkaClient, mergeSafkaProductDetails, normalizeSafkaProduct, SafkaApiError, validateSafkaApiKeyInput } from "../src/lib/integrations/local-suppliers/safka";
+import { createLocalSupplierAdapter, LocalSupplierAccessRequired, parsePendingLocalSupplierCredential } from "../src/lib/integrations/local-suppliers/adapter";
+import { hydrateSafkaProducts, matchLocalCategoryId, mergeReviewedVariantCosts, providerProductUpsertRow, resolveLocalCategoryId } from "../src/lib/integrations/local-suppliers/catalog";
+import { safeLocalSupplierImageUrl } from "../src/lib/integrations/local-suppliers/media";
+
+test("normalizes supplier cost from the Safka price and commission while keeping undeclared stock unknown", () => {
+  const product = normalizeSafkaProduct({
+    _id: "product-1",
+    name: "منتج محلي",
+    description: "وصف",
+    barcode: "sku-1",
+    sale_price: 420,
+    commission: 20,
+    images: ["https://cdn.example.com/a.webp", "http://unsafe.example/a.jpg"],
+    properties: [{ _id: "variant-1", key: "أحمر", value: 50, sale_price: "430", is_available: true }],
+    is_active: true,
+  }, "2026-12-29T00:00:00.000Z");
+
+  assert.ok(product);
+  assert.equal(product.external_product_id, "product-1");
+  assert.equal(product.source_price, 420);
+  assert.equal(product.supplier_cost_egp, 400);
+  assert.equal(product.manual_stock_quantity, null);
+  assert.deepEqual(product.images, ["https://cdn.example.com/a.webp"]);
+  assert.equal(product.variants[0]?.sale_price, 430);
+  assert.equal(product.variants[0]?.supplier_cost_egp, 400);
+  assert.equal(product.provider_available, true);
+});
+
+test("requires an active available Safka property before publishing provider availability", () => {
+  const noProperties = normalizeSafkaProduct({ _id: "product-2", name: "بدون خيارات", is_active: true, properties: [] });
+  const unavailable = normalizeSafkaProduct({ _id: "product-3", name: "نفد", is_active: true, properties: [{ _id: "v-3", key: "أسود", is_available: false }] });
+  assert.equal(noProperties?.provider_available, false);
+  assert.equal(unavailable?.provider_available, false);
+});
+
+test("reads nested Safka category and inventory data and derives availability from positive stock", () => {
+  const product = normalizeSafkaProduct({
+    _id: "product-stock",
+    name: "منتج بمخزون",
+    category: { _id: "source-category-1", name: { ar: "إلكترونيات", en: "Electronics" } },
+    inventory: { available_quantity: "7" },
+    properties: [{ _id: "variant-stock", key: "أسود", stock: { quantity: 7 } }],
+    is_active: true,
+  });
+
+  assert.ok(product);
+  assert.equal(product.category_name, "إلكترونيات");
+  assert.equal(product.manual_stock_quantity, 7);
+  assert.equal(product.variants[0]?.stock_quantity, 7);
+  assert.equal(product.variants[0]?.is_available, true);
+  assert.equal(product.provider_available, true);
+});
+
+test("merges detailed stock and category into summary product fields", () => {
+  const merged = mergeSafkaProductDetails(
+    {
+      _id: "product-detail",
+      name: "منتج",
+      properties: [{ _id: "variant-detail", key: "أزرق", is_available: true }],
+    },
+    {
+      _id: "product-detail",
+      inventory: { available_quantity: 4 },
+      category: { name: { ar: "أدوات منزلية" } },
+      properties: [{ _id: "variant-detail", stock_quantity: 4 }],
+    },
+  );
+  const product = normalizeSafkaProduct(merged);
+
+  assert.ok(product);
+  assert.equal(product.category_name, "أدوات منزلية");
+  assert.equal(product.manual_stock_quantity, 4);
+  assert.equal(product.variants[0]?.stock_quantity, 4);
+  assert.equal(product.variants[0]?.is_available, true);
+});
+
+test("maps a supplier category to an exact Arabic, English, or slug match only", () => {
+  const categories = [
+    { id: "electronics-id", name: { ar: "إلكترونيات", en: "Electronics" }, slug: "electronics" },
+    { id: "home-id", name: { ar: "الأدوات المنزلية", en: "Home Tools" }, slug: "home-tools" },
+  ];
+
+  assert.equal(matchLocalCategoryId("ELECTRONICS", categories), "electronics-id");
+  assert.equal(matchLocalCategoryId("الأدوات المنزلية", categories), "home-id");
+  assert.equal(matchLocalCategoryId("Home", categories), null);
+});
+
+test("manual local category selection works without supplier category and overrides automatic matches", () => {
+  const categories = [
+    { id: "electronics-id", name: { ar: "إلكترونيات", en: "Electronics" }, slug: "electronics" },
+    { id: "home-id", name: { ar: "الأدوات المنزلية", en: "Home Tools" }, slug: "home-tools" },
+  ];
+
+  assert.equal(resolveLocalCategoryId("home-id", null, null, categories), "home-id");
+  assert.equal(resolveLocalCategoryId("home-id", null, "Electronics", categories), "home-id");
+  assert.equal(resolveLocalCategoryId(null, "home-id", null, categories), "home-id");
+  assert.equal(resolveLocalCategoryId(null, null, "Electronics", categories), "electronics-id");
+  assert.equal(resolveLocalCategoryId(null, null, null, categories), null);
+  assert.equal(resolveLocalCategoryId(null, null, "Unknown supplier category", categories), null);
+});
+
+test("lists products through the official public API with Safka key header", async () => {
+  let calledUrl = "";
+  let calledHeaders: Headers | undefined;
+  const client = createSafkaClient("secret-key", async (input, init) => {
+    calledUrl = String(input);
+    calledHeaders = new Headers(init?.headers);
+    return Response.json({ data: [{ _id: "x" }], pages: 2, itemsCount: 51, currentPage: 1 });
+  });
+  const result = await client.listProducts(1, 50, "lamp");
+  assert.match(calledUrl, /^https:\/\/api\.safka-eg\.com\/api\/v1\/public\/products\?/);
+  assert.match(calledUrl, /query=lamp/);
+  assert.equal(calledHeaders?.get("api-safka-key"), "secret-key");
+  assert.equal(result.pages, 2);
+  assert.equal(result.totalItems, 51);
+});
+
+test("fetches detailed products from the supplier detail endpoint", async () => {
+  let calledUrl = "";
+  const client = createSafkaClient("secret-key", async (input) => {
+    calledUrl = String(input);
+    return Response.json({
+      data: {
+        product: {
+          _id: "product-detail",
+          name: "منتج",
+          stock_quantity: 6,
+        },
+      },
+    });
+  });
+
+  const product = await client.getProduct("product-detail");
+
+  assert.match(calledUrl, /\/product\/product-detail$/);
+  assert.equal(product.stock_quantity, 6);
+});
+
+test("manual Safka API key input trims outer whitespace and rejects empty, short, and oversized values", () => {
+  assert.equal(validateSafkaApiKeyInput("  spk-valid-key  "), "spk-valid-key");
+  assert.equal(validateSafkaApiKeyInput("short"), null);
+  assert.equal(validateSafkaApiKeyInput(" ".repeat(12)), null);
+  assert.equal(validateSafkaApiKeyInput("x".repeat(8193)), null);
+  assert.equal(validateSafkaApiKeyInput(null), null);
+});
+
+test("submits the documented Safka order shape and extracts its external identifier", async () => {
+  let body: Record<string, unknown> = {};
+  const client = createSafkaClient("secret-key", async (_input, init) => {
+    body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return Response.json({ success: true, data: { _id: "safka-order-1", serial_number: "SK-1", status: "pending" } }, { status: 201 });
+  });
+  const result = await client.createOrder({
+    client_name: "Test Customer", client_phone1: "01000000000", client_address: "Cairo",
+    shipping_governorate: "gov-id", city: "city-id", total: 500, commission: 70,
+    items: [{ product: "product-1", property: "variant-1", qty: 1 }],
+  });
+  assert.equal(result.externalId, "safka-order-1");
+  assert.equal(result.serialNumber, "SK-1");
+  assert.equal(body.shipping_governorate, "gov-id");
+  assert.deepEqual(body.items, [{ product: "product-1", property: "variant-1", qty: 1 }]);
+});
+
+test("classifies failed order responses so uncertain sends are never retried automatically", async () => {
+  const rejected = createSafkaClient("secret-key", async () => Response.json({ success: false }, { status: 400 }));
+  await assert.rejects(() => rejected.createOrder({
+    client_name: "Customer", client_phone1: "01000000000", client_address: "Cairo",
+    shipping_governorate: "g", city: "c", total: 100, commission: 0,
+    items: [{ product: "p", property: "v", qty: 1 }],
+  }), (error: unknown) => error instanceof SafkaApiError && error.uncertain === false);
+
+  const uncertain = createSafkaClient("secret-key", async () => Response.json({ error: "timeout" }, { status: 502 }));
+  await assert.rejects(() => uncertain.createOrder({
+    client_name: "Customer", client_phone1: "01000000000", client_address: "Cairo",
+    shipping_governorate: "g", city: "c", total: 100, commission: 0,
+    items: [{ product: "p", property: "v", qty: 1 }],
+  }), (error: unknown) => error instanceof SafkaApiError && error.uncertain === true);
+});
+
+test("provider factory exposes only the configured official Safka adapter", () => {
+  const adapter = createLocalSupplierAdapter("safka", "official-key");
+  assert.equal(adapter.providerId, "safka");
+  assert.equal(typeof adapter.catalog.listProducts, "function");
+  assert.throws(() => createLocalSupplierAdapter("taager", ""), LocalSupplierAccessRequired);
+});
+
+test("pending suppliers accept bounded API credentials but never Safka or arbitrary providers", () => {
+  for (const providerId of ["taager", "angazny", "msweq"] as const) {
+    assert.deepEqual(parsePendingLocalSupplierCredential(providerId, "  api-token  "), { providerId, credential: "api-token" });
+  }
+  assert.equal(parsePendingLocalSupplierCredential("safka", "api-token"), null);
+  assert.equal(parsePendingLocalSupplierCredential("unknown", "api-token"), null);
+  assert.equal(parsePendingLocalSupplierCredential("taager", "  "), null);
+  assert.equal(parsePendingLocalSupplierCredential("taager", "x".repeat(8193)), null);
+  assert.equal(parsePendingLocalSupplierCredential("taager", new Blob(["secret"])), null);
+});
+
+test("provider sync preserves staff reviewed option costs and does not overwrite the approved base cost", () => {
+  const incoming = normalizeSafkaProduct({ _id: "product-review", name: "Product", properties: [{ _id: "option-1", key: "Blue", is_available: true }] });
+  assert.ok(incoming);
+  const merged = mergeReviewedVariantCosts(incoming, { variants: [{ _id: "option-1", key: "Old Blue", supplier_cost_egp: 245 }] });
+  const row = providerProductUpsertRow(merged);
+  assert.equal((row.variants as Array<{ supplier_cost_egp?: number }>)[0]?.supplier_cost_egp, 245);
+  assert.equal("supplier_cost_egp" in row, false);
+  assert.equal("manual_stock_quantity" in row, false);
+});
+
+test("supplier quantity updates replace stale stored stock, including a real zero", () => {
+  const incoming = normalizeSafkaProduct({ _id: "product-stock-refresh", name: "Product", stock_quantity: 0 });
+  assert.ok(incoming);
+
+  const merged = mergeReviewedVariantCosts(incoming, { manual_stock_quantity: 12 });
+
+  assert.equal(merged.manual_stock_quantity, 0);
+  assert.equal(providerProductUpsertRow(merged).manual_stock_quantity, 0);
+});
+
+test("catalog hydration fetches missing supplier stock, cost, category, and images before import", async () => {
+  let requestedId = "";
+  const [result] = await hydrateSafkaProducts(
+    [{ _id: "product-hydrate", name: "منتج", properties: [{ _id: "variant-hydrate", key: "أزرق", is_available: true }] }],
+    async (id) => {
+      requestedId = id;
+      return {
+        _id: id,
+        sale_price: 120,
+        commission: 20,
+        stock_quantity: 8,
+        category: { name: { ar: "إلكترونيات" } },
+        images: ["https://cdn.example.com/product.webp"],
+        properties: [{ _id: "variant-hydrate", stock_quantity: 8 }],
+      };
+    },
+  );
+
+  assert.equal(requestedId, "product-hydrate");
+  assert.ok(result);
+  assert.equal(result.detailUnavailable, false);
+  assert.equal(result.product.manual_stock_quantity, 8);
+  assert.equal(result.product.supplier_cost_egp, 100);
+  assert.equal(result.product.category_name, "إلكترونيات");
+  assert.deepEqual(result.product.images, ["https://cdn.example.com/product.webp"]);
+  const row = providerProductUpsertRow(result.product);
+  assert.equal(row.manual_stock_quantity, 8);
+  assert.equal(row.supplier_cost_egp, 100);
+  assert.deepEqual(row.images, ["https://cdn.example.com/product.webp"]);
+});
+
+test("catalog hydration preserves unknown supplier stock when detail retrieval fails", async () => {
+  const [result] = await hydrateSafkaProducts(
+    [{ _id: "product-unknown-stock", name: "منتج", sale_price: 90 }],
+    async () => {
+      throw new Error("supplier unavailable");
+    },
+  );
+
+  assert.ok(result);
+  assert.equal(result.detailUnavailable, true);
+  assert.equal(result.product.manual_stock_quantity, null);
+});
+
+test("local supplier image URLs allow secure remote images without relaxing HTTP image rules", () => {
+  assert.equal(safeLocalSupplierImageUrl("https://cdn.example.com/product.webp"), "https://cdn.example.com/product.webp");
+  assert.equal(safeLocalSupplierImageUrl("http://cdn.example.com/product.webp"), null);
+  assert.equal(safeLocalSupplierImageUrl("https://user:password@cdn.example.com/product.webp"), null);
+  assert.equal(safeLocalSupplierImageUrl("javascript:alert(1)"), null);
+});

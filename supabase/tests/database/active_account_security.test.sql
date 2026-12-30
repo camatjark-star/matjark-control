@@ -147,8 +147,8 @@ select ok(
 );
 
 select ok(
-  position('v_parent_tax:=v_parent_tax+v_vendor.tax' in pg_get_functiondef('public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure)) > 0
-    and position('as allocated_tax' in pg_get_functiondef('public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure)) > 0,
+  position('v_parent_tax:=v_parent_tax+v_vendor.tax' in pg_get_functiondef('public.create_parent_order_with_options_local(uuid,text,text)'::regprocedure)) > 0
+    and position('as allocated_tax' in pg_get_functiondef('public.create_parent_order_with_options_local(uuid,text,text)'::regprocedure)) > 0,
   'checkout reconciles invoice-line tax rounding with vendor and parent order totals'
 );
 
@@ -215,8 +215,8 @@ select ok(
 );
 
 select ok(
-  position('reports.view' in pg_get_functiondef('public.get_admin_dashboard_summary(timestamp with time zone,timestamp with time zone)'::regprocedure)) > 0
-    and position('reports.view' in pg_get_functiondef('public.get_admin_sales_series(timestamp with time zone,timestamp with time zone)'::regprocedure)) > 0,
+  position('reports.view' in pg_get_functiondef('public.get_admin_sales_summary(timestamp with time zone,timestamp with time zone,uuid,text,text)'::regprocedure)) > 0
+    and position('reports.view' in pg_get_functiondef('public.get_admin_sales_series_filtered(timestamp with time zone,timestamp with time zone,uuid,text,text)'::regprocedure)) > 0,
   'report RPCs require the explicit report permission'
 );
 select ok(
@@ -296,14 +296,14 @@ select ok(
 
 select ok(
   position('under_review' in pg_get_functiondef('public.review_merchant_application(uuid,public.merchant_application_status,text)'::regprocedure)) > 0
-    and position('بدأت الإدارة مراجعة طلبك' in pg_get_functiondef('public.review_merchant_application(uuid,public.merchant_application_status,text)'::regprocedure)) > 0
-    and position('not approved' in pg_get_functiondef('public.review_merchant_application(uuid,public.merchant_application_status,text)'::regprocedure)) > 0,
+    and position('Our team has started reviewing your application.' in pg_get_functiondef('public.review_merchant_application(uuid,public.merchant_application_status,text)'::regprocedure)) > 0
+    and position('not approved' in lower(pg_get_functiondef('public.review_merchant_application(uuid,public.merchant_application_status,text)'::regprocedure))) > 0,
   'merchant application review notifications use localized status messages'
 );
 
 select ok(
   position('/become-merchant' in pg_get_functiondef('public.review_merchant_application(uuid,public.merchant_application_status,text)'::regprocedure)) > 0
-    and position('ملاحظة الإدارة' in pg_get_functiondef('public.review_merchant_application(uuid,public.merchant_application_status,text)'::regprocedure)) > 0
+    and position('Admin note:' in pg_get_functiondef('public.review_merchant_application(uuid,public.merchant_application_status,text)'::regprocedure)) > 0
     and position('Application review status and note are unchanged' in pg_get_functiondef('public.review_merchant_application(uuid,public.merchant_application_status,text)'::regprocedure)) > 0,
   'merchant review notifications link to the application and avoid exact duplicate status and note alerts'
 );
@@ -330,11 +330,11 @@ select ok(
 );
 
 select ok(
-  position('is_active_account' in pg_get_functiondef('public.submit_payment_receipt(uuid,text)'::regprocedure)) > 0
-    and position('v_payment.method not in' in pg_get_functiondef('public.submit_payment_receipt(uuid,text)'::regprocedure)) > 0
-    and position('receipt file is missing' in lower(pg_get_functiondef('public.submit_payment_receipt(uuid,text)'::regprocedure))) > 0
-    and has_function_privilege('authenticated','public.submit_payment_receipt(uuid,text)','EXECUTE')
-    and not has_function_privilege('anon','public.submit_payment_receipt(uuid,text)','EXECUTE'),
+  position('is_active_account' in pg_get_functiondef('public.submit_payment_receipt(uuid,uuid,text)'::regprocedure)) > 0
+    and position('v_payment.method not in' in pg_get_functiondef('public.submit_payment_receipt(uuid,uuid,text)'::regprocedure)) > 0
+    and position('receipt file is missing' in lower(pg_get_functiondef('public.submit_payment_receipt(uuid,uuid,text)'::regprocedure))) > 0
+    and has_function_privilege('authenticated','public.submit_payment_receipt(uuid,uuid,text)','EXECUTE')
+    and not has_function_privilege('anon','public.submit_payment_receipt(uuid,uuid,text)','EXECUTE'),
   'receipt submission checks the active customer, transfer method and uploaded private object'
 );
 

@@ -13,7 +13,6 @@ import { decryptProviderSecret } from "@/lib/dropshipping/secret-vault";
 import { searchAliExpressProducts } from "@/lib/integrations/aliexpress/products";
 import type { AliExpressProduct } from "@/lib/integrations/aliexpress/normalize";
 import { loadAliExpressProductDetail } from "@/app/admin/dropshipping/aliexpress-actions";
-import { validateProviderCredentials } from "@/lib/dropshipping/provider-credentials";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { CjApiError } from "@/lib/integrations/suppliers/cj/client";
 import { createCjSupplierOrder } from "@/lib/integrations/suppliers/cj/orders";
@@ -95,9 +94,62 @@ export async function saveGlobalShippingChargeRate(form: FormData) {
   return { ok: true, message: "تم حفظ النسبة؛ ستُطبق على الطلبات الدولية الجديدة فقط." };
 }
 
+export async function saveGlobalCodDepositPolicy(form: FormData) {
+  const { db } = await requireAdminPermission("payments.manage", "/admin/dropshipping");
+  const rawRate = text(form, "deposit_rate_percent", 12);
+  const method = text(form, "deposit_method", 24);
+  if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(rawRate) || Number(rawRate) > 100) {
+    return { ok: false, message: "Enter a deposit rate from 0 to 100 percent." };
+  }
+  if (Number(rawRate) > 0 && !["instapay", "vodafone_cash"].includes(method)) {
+    return { ok: false, message: "Enable a transfer method and select it for COD deposits." };
+  }
+  const { error } = await db.rpc("set_global_cod_deposit_policy", {
+    p_rate_percent: Number(rawRate),
+    p_payment_method: method || null,
+  });
+  if (error) {
+    console.error("matjark_global_cod_deposit_policy_update", JSON.stringify({ dbCode: error.code }));
+    return { ok: false, message: "Could not save the global COD deposit policy. Check the selected transfer method and Migration 0128." };
+  }
+  revalidatePath("/admin/dropshipping");
+  return { ok: true, message: "Saved. New global cash orders will use this shipping deposit; existing orders keep their checkout snapshot." };
+}
+
+export async function saveGlobalMoqRule(form: FormData) {
+  const { db } = await requireAdminPermission("catalog.manage", "/admin/dropshipping/moq");
+  const ruleId = text(form, "rule_id", 40) || null;
+  const scope = text(form, "scope", 20);
+  const target = text(form, "target_id", 40) || null;
+  const providerId = text(form, "provider_id", 40) || null;
+  const minValueText = text(form, "minimum_order_value_egp", 32);
+  const minQuantityText = text(form, "minimum_quantity", 12);
+  if ((ruleId && !/^[0-9a-f-]{36}$/i.test(ruleId))
+    || (target && !/^[0-9a-f-]{36}$/i.test(target))
+    || (minValueText && !/^\d{1,12}(?:\.\d{1,2})?$/.test(minValueText))
+    || (minQuantityText && !/^\d{1,8}$/.test(minQuantityText))) redirect("/admin/dropshipping/moq?error=rule");
+  let scopedTarget: string | null = null;
+  if (["supplier", "category", "product", "variant"].includes(scope)) scopedTarget = target;
+  const { error } = await db.rpc("save_global_moq_rule", {
+    p_rule_id: ruleId, p_name: text(form, "name", 120), p_scope: scope,
+    p_provider_id: scope === "provider" ? providerId : null, p_target_id: scopedTarget,
+    p_warehouse_id: null,
+    p_minimum_order_value_egp: minValueText ? Number(minValueText) : null,
+    p_minimum_quantity: minQuantityText ? Number(minQuantityText) : null,
+    p_is_active: form.get("is_active") === "on",
+  });
+  if (error) {
+    console.error("matjark_global_moq_rule_save", JSON.stringify({ dbCode: error.code }));
+    redirect("/admin/dropshipping/moq?error=rule");
+  }
+  revalidatePath("/admin/dropshipping/moq");
+  revalidatePath("/admin/dropshipping");
+  redirect("/admin/dropshipping/moq?saved=1");
+}
+
 export async function saveGlobalProviderCredentials(form: FormData) {
   const startedAt = Date.now();
-  const { db, user } = await requireAdminPermission("system.manage", "/admin/dropshipping");
+  const { db } = await requireAdminPermission("system.manage", "/admin/dropshipping");
   const provider = text(form, "provider_id", 20);
   if (!["cj", "aliexpress", "alibaba", "dsers", "1688", "temu"].includes(provider)) return { ok: false, message: "بيانات الربط غير متاحة لهذا الموفر." };
   let parsed: unknown;
@@ -132,32 +184,10 @@ export async function saveGlobalProviderCredentials(form: FormData) {
   try {
     const ciphertext = encryptProviderSecret(normalizedRaw)?.toString("base64");
     if (!ciphertext) return { ok: false, message: "تعذر تشفير بيانات الربط." };
-    let savedDirectly = false;
-    const admin = createAdminClient();
-    if (admin) {
-      const now = new Date().toISOString();
-      const direct = await admin.from("global_provider_credentials").upsert({
-        provider_id: provider,
-        ciphertext: `\\x${Buffer.from(ciphertext, "base64").toString("hex")}`,
-        updated_by: user.id,
-        updated_at: now,
-      }, { onConflict: "provider_id" });
-      if (!direct.error) {
-        await admin.from("global_dropship_providers").update({
-          integration_status: provider === "aliexpress" ? "awaiting_access" : "credentials_saved",
-          public_status_message: provider === "aliexpress" ? "حُفظت بيانات OAuth المشفرة؛ يلزم إكمال تفويض AliExpress." : "حُفظت بيانات الربط المشفرة ولم ينجح اختبار اتصال بعد.",
-          last_error_code: null,
-          updated_at: now,
-        }).eq("id", provider);
-        savedDirectly = true;
-      }
-    }
-    if (!savedDirectly) {
-      const { error } = await db.rpc("save_global_provider_credential", { p_provider_id: provider, p_ciphertext: ciphertext });
-      if (error) {
+    const { error } = await db.rpc("save_global_provider_credential", { p_provider_id: provider, p_ciphertext: ciphertext });
+    if (error) {
       console.error("matjark_provider_credentials_save", JSON.stringify({ operation: "save_credentials", provider, durationMs: Date.now() - startedAt, dbCode: error.code ?? null }));
-        return { ok: false, message: "تعذر حفظ بيانات الربط المشفرة. تحقق من صلاحيات النظام ومفتاح التشفير الخادمي." };
-      }
+      return { ok: false, message: "تعذر حفظ بيانات الربط المشفرة. تحقق من صلاحيات النظام ومفتاح التشفير الخادمي." };
     }
     console.info("matjark_provider_credentials_save", JSON.stringify({ operation: "save_credentials", provider, durationMs: Date.now() - startedAt, result: "success" }));
     revalidatePath("/admin/dropshipping");
@@ -172,11 +202,13 @@ export async function saveGlobalProviderCredentials(form: FormData) {
 
 export async function testAliExpressProviderConnection(): Promise<{ ok: boolean; message: string }> {
   const startedAt = Date.now();
-  const { db, user } = await requireAdminPermission("system.manage", "/admin/dropshipping");
+  const { user } = await requireAdminPermission("system.manage", "/admin/dropshipping");
   const admin = createAdminClient();
   if (!admin) return { ok: false, message: "خدمة Supabase غير متاحة. تعذر اختبار AliExpress." };
-  const { data: account } = await admin.from("global_supplier_accounts").select("ciphertext,status").eq("provider_id", "aliexpress").is("deleted_at", null).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+  const { data: account, error: accountError } = await admin.from("global_supplier_accounts").select("ciphertext,status,expires_at").eq("provider_id", "aliexpress").is("deleted_at", null).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+  if (accountError) return { ok: false, message: "تعذر قراءة حالة تفويض AliExpress." };
   if (!account?.ciphertext) return { ok: false, message: "لا يوجد تفويض AliExpress محفوظًا بعد. احفظ بيانات التطبيق ثم أكمل التفويض." };
+  if (account.status !== "connected" || (account.expires_at && new Date(account.expires_at).getTime() <= Date.now())) return { ok: false, message: "تفويض AliExpress منتهي أو غير نشط. أعد التفويض قبل الاختبار." };
   try {
     const bytes = typeof account.ciphertext === "string"
       ? (account.ciphertext.startsWith("\\x") ? Buffer.from(account.ciphertext.slice(2), "hex") : Buffer.from(account.ciphertext, "base64"))
@@ -184,8 +216,10 @@ export async function testAliExpressProviderConnection(): Promise<{ ok: boolean;
     const credentials = JSON.parse(decryptProviderSecret(bytes) || "{}") as { accessToken?: string };
     if (!credentials.accessToken) throw new Error("ALIEXPRESS_ACCESS_TOKEN_MISSING");
     await searchAliExpressProducts(credentials.accessToken, "phone", 1, 1);
-    await admin.from("global_dropship_providers").update({ integration_status: "connected", public_status_message: "تم اختبار واجهة AliExpress فعليًا من الخادم.", last_verified_at: new Date().toISOString(), last_error_code: null }).eq("id", "aliexpress");
-    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "api_test", outcome: "success", metadata: {} });
+    const { data: provider, error: providerError } = await admin.from("global_dropship_providers").update({ integration_status: "connected", public_status_message: "تم اختبار واجهة AliExpress فعليًا من الخادم.", last_verified_at: new Date().toISOString(), last_error_code: null }).eq("id", "aliexpress").select("id").maybeSingle();
+    if (providerError || !provider) throw new Error("ALIEXPRESS_API_TEST_RESULT_PERSIST_FAILED");
+    const { error: auditError } = await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "api_test", outcome: "success", metadata: {} });
+    if (auditError) throw new Error("ALIEXPRESS_API_TEST_AUDIT_FAILED");
     revalidatePath("/admin/dropshipping");
     return { ok: true, message: `نجح اختبار AliExpress · زمن الاستجابة ${Date.now() - startedAt}ms` };
   } catch (error) {
@@ -206,7 +240,9 @@ export async function testPendingProviderConnection(form: FormData): Promise<{ o
     "1688": "1688 غير متاح للاختبار حتى اعتماد التطبيق والصلاحيات الرسمية.",
     temu: "Temu غير متاح للاختبار حتى اعتماد API الرسمي وصلاحيات التطبيق.",
   };
-  await db.rpc("set_global_provider_connection_status", { p_provider_id: provider, p_status: "error", p_error_code: `${provider.toUpperCase()}_APPROVAL_REQUIRED` });
+  if (!messages[provider]) return { ok: false, message: "هذه المنصة بانتظار اعتماد رسمي للاختبار." };
+  const { error } = await db.rpc("set_global_provider_connection_status", { p_provider_id: provider, p_status: "awaiting_access" });
+  if (error) return { ok: false, message: "تعذر حفظ حالة المنصة. أعد المحاولة أو افحص Migration 0109." };
   revalidatePath("/admin/dropshipping");
   return { ok: false, message: messages[provider] ?? "هذه المنصة بانتظار اعتماد رسمي للاختبار." };
 }
@@ -226,8 +262,8 @@ export async function disconnectAliExpressProvider(): Promise<{ ok: boolean; mes
   if (!admin) return { ok: false, message: "خدمة Supabase غير متاحة." };
   const { error } = await admin.from("global_supplier_accounts").update({ status: "revoked", deleted_at: new Date().toISOString(), ciphertext: null, updated_by: user.id, updated_at: new Date().toISOString() }).eq("provider_id", "aliexpress").is("deleted_at", null);
   if (error) return { ok: false, message: "تعذر فصل حساب AliExpress." };
-  await admin.from("global_dropship_providers").update({ integration_status: "awaiting_access", public_status_message: "تم فصل حساب AliExpress؛ يلزم تفويض جديد.", last_error_code: null }).eq("id", "aliexpress");
-  await admin.from("global_provider_credentials").delete().eq("provider_id", "aliexpress");
+  const { error: credentialError } = await db.rpc("remove_global_provider_credential", { p_provider_id: "aliexpress" });
+  if (credentialError) return { ok: false, message: "تم إبطال التوكن، لكن تعذر حذف إعدادات التطبيق المشفرة أو تسجيل الفصل." };
   revalidatePath("/admin/dropshipping");
   return { ok: true, message: "تم فصل حساب AliExpress وحذف بيانات الربط المحلية." };
 }
@@ -1278,7 +1314,7 @@ export async function syncGlobalSupplierPrice(form: FormData) {
     );
     const variantCosts: Array<{ external_variant_id: string; supplier_cost: string }> = [];
     let lowestCost: number | null = null;
-    for (const [index, sourceVariantValue] of sourceVariants.entries()) {
+    for (const sourceVariantValue of sourceVariants) {
       const sourceVariant = sourceVariantValue && typeof sourceVariantValue === "object"
         ? sourceVariantValue as Record<string, unknown>
         : null;

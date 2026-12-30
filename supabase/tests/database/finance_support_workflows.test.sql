@@ -27,7 +27,8 @@ insert into public.staff_permission_grants(profile_id,permission_key) values
  ('10000000-0000-0000-0000-000000000003','support.manage'),
  ('10000000-0000-0000-0000-000000000003','commissions.manage'),
  ('10000000-0000-0000-0000-000000000003','settlements.manage'),
- ('10000000-0000-0000-0000-000000000003','payments.manage');
+ ('10000000-0000-0000-0000-000000000003','payments.manage'),
+ ('10000000-0000-0000-0000-000000000003','drivers.manage');
 
 set local role authenticated;
 select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000003',true);
@@ -39,7 +40,9 @@ select lives_ok($$do $do$ begin
   perform public.transition_order_status('10000000-0000-0000-0000-000000000021','accepted');
   perform public.transition_order_status('10000000-0000-0000-0000-000000000021','preparing');
   perform public.transition_order_status('10000000-0000-0000-0000-000000000021','ready');
+  perform set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000003',true);
   perform public.assign_order_driver('10000000-0000-0000-0000-000000000021','10000000-0000-0000-0000-000000000005');
+  perform set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000002',true);
   perform public.transition_order_status('10000000-0000-0000-0000-000000000021','out_for_delivery');
   perform public.transition_order_status('10000000-0000-0000-0000-000000000021','delivered');
 end $do$ $$,'merchant can assign an available test driver and complete the normal status workflow');
@@ -66,7 +69,10 @@ select set_config('test.support.reply_id',public.reply_support_ticket(current_se
 select is(public.reply_support_ticket(current_setting('test.support.customer_ticket')::uuid,'Here is more information',current_setting('test.support.reply_key'))::text,current_setting('test.support.reply_id'),'replaying a participant reply key returns the original message');
 select throws_ok($$select public.reply_support_ticket(current_setting('test.support.customer_ticket')::uuid,'Changed reply',current_setting('test.support.reply_key'))$$,'22023',null,'reusing a reply key with changed content is rejected');
 select is((select count(*)::int from public.support_messages where author_id='10000000-0000-0000-0000-000000000001' and idempotency_key=current_setting('test.support.reply_key')),1,'same-key participant retries create one message');
+reset role;
 select is((select count(*)::int from public.notifications where ticket_id=current_setting('test.support.customer_ticket')::uuid and user_id='10000000-0000-0000-0000-000000000003' and category='admin_support'),2,'ticket creation and one reply create two support notifications despite a reply retry');
+set local role authenticated;
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000001',true);
 select lives_ok($$select public.reply_support_ticket((select id from public.support_tickets where subject='Order help'),'Here is more information','10000000-0000-0000-0000-000000000105')$$,'same message text with a different operation key is a separate reply');
 select is((select count(*)::int from public.support_messages where ticket_id=current_setting('test.support.customer_ticket')::uuid and body='Here is more information'),2,'different reply keys preserve intentionally repeated message text');
 select is((select count(*)::int from public.merchant_ledger_entries where vendor_id='10000000-0000-0000-0000-000000000011'),0,'customer cannot read merchant ledger entries');
@@ -77,10 +83,16 @@ select lives_ok($$select public.admin_support_reply((select id from public.suppo
 select is(public.admin_support_reply((select id from public.support_tickets where subject='Order help'),'We are reviewing this',true,'in_progress','high',null,null,'10000000-0000-0000-0000-000000000106'),true,'replaying a staff reply does not repeat the operation');
 select throws_ok($$select public.admin_support_reply((select id from public.support_tickets where subject='Order help'),'Changed internal note',true,'in_progress','high',null,null,'10000000-0000-0000-0000-000000000106')$$,'22023',null,'reusing a staff key with changed content is rejected');
 select is((select count(*)::int from public.support_messages where is_internal and body='We are reviewing this'),1,'staff internal note is saved separately from customer replies');
+reset role;
 select is((select count(*)::int from public.audit_logs where action='support_ticket_updated' and entity_id=current_setting('test.support.customer_ticket')::uuid),1,'replaying a staff operation creates no duplicate audit event');
+set local role authenticated;
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000003',true);
 select lives_ok($$select public.create_merchant_settlement('10000000-0000-0000-0000-000000000011',300,'bank_transfer','Monthly payout','10000000-0000-0000-0000-000000000107')$$,'settlement staff can reserve an available amount with an operation key');
 select lives_ok($$select public.create_merchant_settlement('10000000-0000-0000-0000-000000000011',300,'bank_transfer','Monthly payout','10000000-0000-0000-0000-000000000107')$$,'replaying the same settlement request returns its original reservation');
+reset role;
 select is((select count(*)::int from public.notifications where data->>'settlement_id'=(select id::text from public.merchant_settlements where idempotency_key='10000000-0000-0000-0000-000000000107')),1,'replaying a settlement operation does not duplicate its notification');
+set local role authenticated;
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000003',true);
 select lives_ok($$select public.confirm_merchant_settlement((select id from public.merchant_settlements where vendor_id='10000000-0000-0000-0000-000000000011' and status='pending'),'TEST-TRANSFER-REF')$$,'settlement staff can record a completed transfer with its reference');
 select is((select status from public.merchant_settlements where vendor_id='10000000-0000-0000-0000-000000000011'),'paid','settlement reaches paid state');
 

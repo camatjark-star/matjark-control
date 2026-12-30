@@ -1,5 +1,4 @@
 begin;
-
 create table if not exists public.global_product_variants (
   id uuid primary key default gen_random_uuid(),
   product_id uuid not null references public.products(id) on delete cascade,
@@ -19,7 +18,6 @@ create table if not exists public.global_product_variants (
 );
 create index if not exists global_product_variants_product_available_idx
   on public.global_product_variants(product_id,is_available,deleted_at);
-
 create table if not exists public.global_product_images (
   id uuid primary key default gen_random_uuid(),
   product_id uuid not null references public.products(id) on delete cascade,
@@ -34,7 +32,6 @@ create table if not exists public.global_product_images (
 );
 create index if not exists global_product_images_product_order_idx
   on public.global_product_images(product_id,sort_order,deleted_at);
-
 create table if not exists public.global_product_prices (
   id uuid primary key default gen_random_uuid(),
   product_id uuid not null references public.products(id) on delete cascade,
@@ -51,7 +48,6 @@ create table if not exists public.global_product_prices (
 );
 create index if not exists global_product_prices_product_captured_idx
   on public.global_product_prices(product_id,captured_at desc);
-
 create table if not exists public.global_product_sync_logs (
   id uuid primary key default gen_random_uuid(),
   provider_id text not null references public.global_dropship_providers(id) on delete cascade,
@@ -72,7 +68,6 @@ alter table public.global_product_sync_logs
   add column if not exists created_at timestamptz not null default now();
 create index if not exists global_product_sync_logs_provider_created_idx
   on public.global_product_sync_logs(provider_id,created_at desc);
-
 create table if not exists public.global_fulfillment_items (
   id uuid primary key default gen_random_uuid(),
   fulfillment_id uuid not null references public.global_fulfillments(id) on delete cascade,
@@ -89,7 +84,6 @@ create table if not exists public.global_fulfillment_items (
 );
 create index if not exists global_fulfillment_items_fulfillment_idx
   on public.global_fulfillment_items(fulfillment_id);
-
 create table if not exists public.global_shipping_tracking (
   id uuid primary key default gen_random_uuid(),
   fulfillment_id uuid not null references public.global_fulfillments(id) on delete cascade,
@@ -108,45 +102,36 @@ create table if not exists public.global_shipping_tracking (
 );
 create index if not exists global_shipping_tracking_fulfillment_idx
   on public.global_shipping_tracking(fulfillment_id,last_update_at desc);
-
 alter table public.global_product_variants enable row level security;
 alter table public.global_product_images enable row level security;
 alter table public.global_product_prices enable row level security;
 alter table public.global_product_sync_logs enable row level security;
 alter table public.global_fulfillment_items enable row level security;
 alter table public.global_shipping_tracking enable row level security;
-
 revoke all on public.global_product_variants,public.global_product_images,public.global_product_prices,
   public.global_product_sync_logs,public.global_fulfillment_items,public.global_shipping_tracking
   from anon,authenticated;
-
 drop policy if exists global_variants_admin on public.global_product_variants;
 create policy global_variants_admin on public.global_product_variants for all to authenticated
   using (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')))
   with check (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')));
-
 drop policy if exists global_images_admin on public.global_product_images;
 create policy global_images_admin on public.global_product_images for all to authenticated
   using (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')))
   with check (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')));
-
 drop policy if exists global_prices_admin on public.global_product_prices;
 create policy global_prices_admin on public.global_product_prices for all to authenticated
   using (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')))
   with check (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')));
-
 drop policy if exists global_sync_logs_admin on public.global_product_sync_logs;
 create policy global_sync_logs_admin on public.global_product_sync_logs for select to authenticated
   using (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')));
-
 drop policy if exists global_fulfillment_items_admin on public.global_fulfillment_items;
 create policy global_fulfillment_items_admin on public.global_fulfillment_items for all to authenticated
   using (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('orders.manage')))
   with check (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('orders.manage')));
-
 drop policy if exists global_shipping_tracking_admin on public.global_shipping_tracking;
 create policy global_shipping_tracking_admin on public.global_shipping_tracking for all to authenticated
   using (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('orders.manage')))
   with check (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('orders.manage')));
-
 commit;

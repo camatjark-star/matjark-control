@@ -45,7 +45,7 @@ select ok(position('v_supplier_delivery_fee' in pg_get_functiondef(
   'public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure))>0
   and position('trunc(' in pg_get_functiondef(
   'public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure))>0
-  and position('delivery_fee=delivery_fee+v_global_delivery_total' in pg_get_functiondef(
+  and position('delivery_fee=parent_order.delivery_fee+v_global_delivery_total' in pg_get_functiondef(
   'public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure))>0,
   'origin-group fees are allocated without rounding overcharge and added to child payments and the parent invoice total');
 select ok(position('group by x.value->>''origin_country''' in pg_get_functiondef(

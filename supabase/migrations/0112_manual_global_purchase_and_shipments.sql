@@ -1,5 +1,4 @@
 begin;
-
 alter table public.global_fulfillments
   add column if not exists actual_product_cost numeric(14,2),
   add column if not exists actual_product_currency text,
@@ -9,11 +8,9 @@ alter table public.global_fulfillments
   add column if not exists origin_country text,
   add column if not exists destination_country text,
   add column if not exists estimated_delivery_at timestamptz;
-
 alter table public.global_fulfillments
   drop constraint if exists global_fulfillments_actual_cost_check,
   add constraint global_fulfillments_actual_cost_check check (actual_product_cost is null or actual_product_cost >= 0);
-
 create table if not exists public.global_international_shipments (
   id uuid primary key default gen_random_uuid(),
   fulfillment_id uuid not null unique references public.global_fulfillments(id) on delete cascade,
@@ -32,49 +29,40 @@ create table if not exists public.global_international_shipments (
 );
 alter table public.global_international_shipments enable row level security;
 revoke all on public.global_international_shipments from anon,authenticated;
-
 grant select on public.global_international_shipments to authenticated;
-
 drop policy if exists global_fulfillments_customer_own on public.global_fulfillments;
 create policy global_fulfillments_customer_own on public.global_fulfillments for select to authenticated
   using (exists (select 1 from public.orders o where o.id=global_fulfillments.order_id and o.customer_id=auth.uid()));
-
 drop policy if exists global_shipment_events_customer_own on public.global_shipment_events;
 create policy global_shipment_events_customer_own on public.global_shipment_events for select to authenticated
   using (exists (
     select 1 from public.global_fulfillments f join public.orders o on o.id=f.order_id
     where f.id=global_shipment_events.fulfillment_id and o.customer_id=auth.uid()
  ));
-
 drop policy if exists global_international_shipments_customer_own on public.global_international_shipments;
 create policy global_international_shipments_customer_own on public.global_international_shipments for select to authenticated
   using (exists (
     select 1 from public.global_fulfillments f join public.orders o on o.id=f.order_id
     where f.id=global_international_shipments.fulfillment_id and o.customer_id=auth.uid()
  ));
-
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
 values ('global-purchase-documents','global-purchase-documents',false,20971520,array['application/pdf','image/jpeg','image/png','image/webp'])
 on conflict(id) do update set public=false,file_size_limit=excluded.file_size_limit,allowed_mime_types=excluded.allowed_mime_types;
-
 drop policy if exists global_purchase_document_admin_upload on storage.objects;
 create policy global_purchase_document_admin_upload on storage.objects for insert to authenticated
   with check (bucket_id='global-purchase-documents' and (
     public.is_admin() or public.has_staff_permission('orders.manage')
   ) and (storage.foldername(name))[1] ~* '^[0-9a-f-]{36}$');
-
 drop policy if exists global_purchase_document_admin_read on storage.objects;
 create policy global_purchase_document_admin_read on storage.objects for select to authenticated
   using (bucket_id='global-purchase-documents' and (
     public.is_admin() or public.has_staff_permission('orders.manage')
   ));
-
 drop policy if exists global_purchase_document_admin_delete on storage.objects;
 create policy global_purchase_document_admin_delete on storage.objects for delete to authenticated
   using (bucket_id='global-purchase-documents' and (
     public.is_admin() or public.has_staff_permission('orders.manage')
   ));
-
 create or replace function public.record_manual_global_purchase(
   p_fulfillment_id uuid,p_external_purchase_reference text,p_actual_cost numeric,p_currency text,
   p_purchased_at timestamptz,p_document_path text,p_note text,p_tracking_number text,p_tracking_url text,
@@ -131,5 +119,4 @@ end;
 $$;
 revoke all on function public.record_manual_global_purchase(uuid,text,numeric,text,timestamptz,text,text,text,text,text,text,text,timestamptz) from public,anon;
 grant execute on function public.record_manual_global_purchase(uuid,text,numeric,text,timestamptz,text,text,text,text,text,text,text,timestamptz) to authenticated;
-
 commit;

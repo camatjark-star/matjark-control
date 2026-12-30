@@ -1,5 +1,4 @@
 begin;
-
 create table if not exists public.global_import_lists (
   id uuid primary key default gen_random_uuid(),
   name text not null check (length(btrim(name)) between 1 and 100),
@@ -10,7 +9,6 @@ create table if not exists public.global_import_lists (
 );
 create unique index if not exists global_import_lists_name_unique_idx
   on public.global_import_lists (lower(btrim(name)));
-
 create table if not exists public.global_import_list_products (
   list_id uuid not null references public.global_import_lists(id) on delete cascade,
   product_id uuid not null references public.products(id) on delete cascade,
@@ -20,7 +18,6 @@ create table if not exists public.global_import_list_products (
 );
 create index if not exists global_import_list_products_product_idx
   on public.global_import_list_products(product_id, added_at desc);
-
 create table if not exists public.global_product_import_attempts (
   id uuid primary key default gen_random_uuid(),
   list_id uuid references public.global_import_lists(id) on delete set null,
@@ -36,7 +33,6 @@ create index if not exists global_product_import_attempts_list_idx
   on public.global_product_import_attempts(list_id, created_at desc);
 create index if not exists global_product_import_attempts_status_idx
   on public.global_product_import_attempts(status, created_at desc);
-
 create table if not exists public.global_translation_settings (
   id text primary key check (id='product_localization'),
   ciphertext bytea not null,
@@ -44,7 +40,6 @@ create table if not exists public.global_translation_settings (
   updated_by uuid references public.profiles(id) on delete set null,
   updated_at timestamptz not null default now()
 );
-
 alter table public.global_product_sources
   add column if not exists localized_payload jsonb not null default '{}'::jsonb,
   add column if not exists translation_status text not null default 'needs_review',
@@ -55,14 +50,12 @@ alter table public.global_product_sources
 alter table public.global_product_sources
   add constraint global_product_sources_translation_status_check
   check (translation_status in ('needs_review','pending','translating','complete','partial','failed'));
-
 alter table public.global_import_lists enable row level security;
 alter table public.global_import_list_products enable row level security;
 alter table public.global_product_import_attempts enable row level security;
 alter table public.global_translation_settings enable row level security;
 revoke all on public.global_import_lists, public.global_import_list_products, public.global_product_import_attempts, public.global_translation_settings from anon, authenticated;
 grant all on public.global_translation_settings to service_role;
-
 drop policy if exists global_import_lists_admin_read on public.global_import_lists;
 create policy global_import_lists_admin_read on public.global_import_lists for select to authenticated
   using (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')));
@@ -73,7 +66,6 @@ drop policy if exists global_product_import_attempts_admin_read on public.global
 create policy global_product_import_attempts_admin_read on public.global_product_import_attempts for select to authenticated
   using (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')));
 grant select on public.global_import_lists, public.global_import_list_products, public.global_product_import_attempts to authenticated;
-
 create or replace function public.create_global_import_list(p_name text)
 returns uuid language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid(); v_id uuid;
@@ -90,7 +82,6 @@ end;
 $$;
 revoke all on function public.create_global_import_list(text) from public,anon;
 grant execute on function public.create_global_import_list(text) to authenticated;
-
 create or replace function public.rename_global_import_list(p_list_id uuid,p_name text)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid();
@@ -108,7 +99,6 @@ end;
 $$;
 revoke all on function public.rename_global_import_list(uuid,text) from public,anon;
 grant execute on function public.rename_global_import_list(uuid,text) to authenticated;
-
 create or replace function public.delete_global_import_list(p_list_id uuid)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid(); v_name text;
@@ -125,7 +115,6 @@ end;
 $$;
 revoke all on function public.delete_global_import_list(uuid) from public,anon;
 grant execute on function public.delete_global_import_list(uuid) to authenticated;
-
 create or replace function public.set_global_import_list_status(p_list_id uuid,p_status text)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid();
@@ -143,7 +132,6 @@ end;
 $$;
 revoke all on function public.set_global_import_list_status(uuid,text) from public,anon;
 grant execute on function public.set_global_import_list_status(uuid,text) to authenticated;
-
 create or replace function public.link_global_product_to_import_list(p_list_id uuid,p_product_id uuid)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid(); v_inserted_count integer:=0;
@@ -163,7 +151,6 @@ end;
 $$;
 revoke all on function public.link_global_product_to_import_list(uuid,uuid) from public,anon;
 grant execute on function public.link_global_product_to_import_list(uuid,uuid) to authenticated;
-
 create or replace function public.unlink_global_product_from_import_list(p_list_id uuid,p_product_id uuid)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid();
@@ -177,7 +164,6 @@ end;
 $$;
 revoke all on function public.unlink_global_product_from_import_list(uuid,uuid) from public,anon;
 grant execute on function public.unlink_global_product_from_import_list(uuid,uuid) to authenticated;
-
 create or replace function public.move_global_product_between_import_lists(p_product_id uuid,p_from_list_id uuid,p_to_list_id uuid)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid();
@@ -197,7 +183,6 @@ end;
 $$;
 revoke all on function public.move_global_product_between_import_lists(uuid,uuid,uuid) from public,anon;
 grant execute on function public.move_global_product_between_import_lists(uuid,uuid,uuid) to authenticated;
-
 create or replace function public.record_global_product_import_attempt(
   p_list_id uuid,p_provider_id text,p_external_product_id text,p_product_id uuid,p_status text,p_error_code text default null
 )
@@ -218,7 +203,6 @@ end;
 $$;
 revoke all on function public.record_global_product_import_attempt(uuid,text,text,uuid,text,text) from public,anon;
 grant execute on function public.record_global_product_import_attempt(uuid,text,text,uuid,text,text) to authenticated;
-
 create or replace function public.create_global_catalog_product_with_metadata_to_list(
   p_input jsonb,p_images jsonb,p_variants jsonb,p_price jsonb,p_idempotency_key text,
   p_list_id uuid,p_localized_payload jsonb,p_translation_status text
@@ -244,7 +228,6 @@ end;
 $$;
 revoke all on function public.create_global_catalog_product_with_metadata_to_list(jsonb,jsonb,jsonb,jsonb,text,uuid,jsonb,text) from public,anon;
 grant execute on function public.create_global_catalog_product_with_metadata_to_list(jsonb,jsonb,jsonb,jsonb,text,uuid,jsonb,text) to authenticated;
-
 create or replace function public.update_global_product_presentation_with_localization(
   p_product_id uuid,p_name jsonb,p_description jsonb,p_category_id uuid,p_images jsonb,
   p_sale_price numeric,p_discount_price numeric,p_eta_min integer,p_eta_max integer,p_return_policy jsonb,
@@ -289,7 +272,6 @@ end;
 $$;
 revoke all on function public.update_global_product_presentation_with_localization(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb,jsonb,jsonb,text) from public,anon;
 grant execute on function public.update_global_product_presentation_with_localization(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb,jsonb,jsonb,text) to authenticated;
-
 create or replace function public.claim_global_product_translation(p_product_id uuid)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid(); v_claimed uuid; v_result jsonb;
@@ -315,7 +297,6 @@ end;
 $$;
 revoke all on function public.claim_global_product_translation(uuid) from public,anon;
 grant execute on function public.claim_global_product_translation(uuid) to authenticated;
-
 create or replace function public.fail_global_product_translation_claim(p_product_id uuid,p_error_code text)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid();
@@ -332,7 +313,6 @@ end;
 $$;
 revoke all on function public.fail_global_product_translation_claim(uuid,text) from public,anon;
 grant execute on function public.fail_global_product_translation_claim(uuid,text) to authenticated;
-
 create or replace function public.save_global_product_translation(
   p_product_id uuid,p_name jsonb,p_description jsonb,p_variant_names jsonb,
   p_localized_payload jsonb,p_status text,p_error_code text default null
@@ -386,5 +366,4 @@ end;
 $$;
 revoke all on function public.save_global_product_translation(uuid,jsonb,jsonb,jsonb,jsonb,text,text) from public,anon;
 grant execute on function public.save_global_product_translation(uuid,jsonb,jsonb,jsonb,jsonb,text,text) to authenticated;
-
 commit;

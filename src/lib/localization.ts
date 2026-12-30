@@ -65,12 +65,18 @@ const financeEntryLabels: Record<string, string> = {
 const escapedUnicode = /\\u[0-9a-f]{4}/gi;
 const arabic = /[\u0600-\u06ff]/;
 
-export function displayText(value: string | null | undefined): string {
-  if (!value) return "";
-  const escapes = value.match(escapedUnicode);
-  if (!escapes || escapes.length < 2) return value;
-  const decoded = value.replace(escapedUnicode, (escape) => String.fromCharCode(Number.parseInt(escape.slice(2), 16)));
-  return arabic.test(decoded) ? decoded : value;
+export function displayText(value: unknown): string {
+  let textValue = value;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const localized = value as Record<string, unknown>;
+    textValue = localized.ar || localized.en || localized.name;
+  }
+  if (typeof textValue === "number" && Number.isFinite(textValue)) return String(textValue);
+  if (typeof textValue !== "string" || !textValue) return "";
+  const escapes = textValue.match(escapedUnicode);
+  if (!escapes || escapes.length < 2) return textValue;
+  const decoded = textValue.replace(escapedUnicode, (escape) => String.fromCharCode(Number.parseInt(escape.slice(2), 16)));
+  return arabic.test(decoded) ? decoded : textValue;
 }
 
 export function statusLabel(value: string, locale?: string): string {

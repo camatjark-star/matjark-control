@@ -1,5 +1,4 @@
 begin;
-
 create or replace function public.enforce_product_vendor_category()
 returns trigger
 language plpgsql
@@ -62,5 +61,4 @@ begin
   return new;
 end;
 $$;
-
 commit;

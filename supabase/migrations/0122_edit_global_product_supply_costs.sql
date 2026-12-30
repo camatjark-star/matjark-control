@@ -1,5 +1,4 @@
 begin;
-
 create or replace function public.update_global_product_supply_costs(
   p_product_id uuid,
   p_shipping_cost numeric,
@@ -14,7 +13,6 @@ declare
   v_actor uuid:=auth.uid();
   v_source public.global_product_sources%rowtype;
   v_product public.products%rowtype;
-  v_variant_row record;
   v_variant jsonb;
   v_variant_snapshot jsonb;
   v_source_variants jsonb:='[]'::jsonb;
@@ -60,13 +58,11 @@ begin
     raise exception 'Supply cost exceeds sale price' using errcode='23514';
   end if;
 
-  for v_variant_row in
-    select value,ordinality::integer as ordinal
+  for v_variant,v_ordinal in
+    select value,ordinality::integer
     from jsonb_array_elements(v_source.source_variants) with ordinality
     order by ordinality
   loop
-    v_variant:=v_variant_row.value;
-    v_ordinal:=v_variant_row.ordinal;
     if jsonb_typeof(v_variant)<>'object' then
       raise exception 'Global product variant snapshot is invalid' using errcode='22023';
     end if;
@@ -148,8 +144,6 @@ begin
   return true;
 end;
 $$;
-
 revoke all on function public.update_global_product_supply_costs(uuid,numeric,numeric) from public,anon;
 grant execute on function public.update_global_product_supply_costs(uuid,numeric,numeric) to authenticated;
-
 commit;

@@ -1,5 +1,4 @@
 begin;
-
 create table if not exists public.global_category_stores (
   id uuid primary key default gen_random_uuid(),
   category_id uuid not null unique references public.categories(id) on delete restrict,
@@ -11,12 +10,10 @@ create table if not exists public.global_category_stores (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
-
 alter table public.products add column if not exists global_store_id uuid
   references public.global_category_stores(id) on delete restrict;
 create index if not exists products_global_store_idx
   on public.products(global_store_id,created_at desc) where catalog_scope='global';
-
 create or replace function public.global_root_category_id(p_category_id uuid)
 returns uuid language sql stable security definer set search_path='' as $$
   with recursive ancestors(id,parent_id,visited) as (
@@ -31,7 +28,6 @@ returns uuid language sql stable security definer set search_path='' as $$
   select id from ancestors where parent_id is null limit 1;
 $$;
 revoke all on function public.global_root_category_id(uuid) from public,anon,authenticated;
-
 create or replace function public.ensure_global_category_store(p_category_id uuid)
 returns uuid language plpgsql security definer set search_path='' as $$
 declare
@@ -57,7 +53,6 @@ begin
 end;
 $$;
 revoke all on function public.ensure_global_category_store(uuid) from public,anon,authenticated;
-
 create or replace function public.assign_global_product_category_store()
 returns trigger language plpgsql security definer set search_path='' as $$
 begin
@@ -77,11 +72,9 @@ drop trigger if exists products_global_category_store on public.products;
 create trigger products_global_category_store
   before insert or update of catalog_scope,category_id,global_store_id on public.products
   for each row execute function public.assign_global_product_category_store();
-
 -- Backfill existing global products without deleting or changing their source data.
 update public.products set global_store_id=public.ensure_global_category_store(category_id)
 where catalog_scope='global' and category_id is not null;
-
 alter table public.global_category_stores enable row level security;
 revoke all on public.global_category_stores from anon,authenticated;
 grant select on public.global_category_stores to anon,authenticated;
@@ -91,7 +84,6 @@ create policy global_category_stores_public_select on public.global_category_sto
 drop policy if exists global_category_stores_admin_select on public.global_category_stores;
 create policy global_category_stores_admin_select on public.global_category_stores for select to authenticated
   using (public.is_active_account() and (public.current_app_role()='super_admin'::public.user_role or public.has_staff_permission('catalog.manage')));
-
 create or replace function public.is_global_product_public(p_product_id uuid)
 returns boolean language sql stable security definer set search_path='' as $$
   select exists(
@@ -106,7 +98,6 @@ returns boolean language sql stable security definer set search_path='' as $$
 $$;
 revoke all on function public.is_global_product_public(uuid) from public;
 grant execute on function public.is_global_product_public(uuid) to anon,authenticated;
-
 create or replace function public.set_global_product_status(p_product_id uuid,p_status text)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare
@@ -150,7 +141,6 @@ end;
 $$;
 revoke all on function public.set_global_product_status(uuid,text) from public,anon;
 grant execute on function public.set_global_product_status(uuid,text) to authenticated;
-
 create or replace function public.set_global_category_store_status(p_store_id uuid,p_status text)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare v_actor uuid:=auth.uid();
@@ -169,7 +159,6 @@ end;
 $$;
 revoke all on function public.set_global_category_store_status(uuid,text) from public,anon;
 grant execute on function public.set_global_category_store_status(uuid,text) to authenticated;
-
 create or replace function public.get_global_category_store_summaries()
 returns table(
   store_id uuid,store_slug text,store_name jsonb,image_url text,store_description jsonb,store_status text,
@@ -199,7 +188,5 @@ end;
 $$;
 revoke all on function public.get_global_category_store_summaries() from public,anon;
 grant execute on function public.get_global_category_store_summaries() to authenticated;
-
 notify pgrst,'reload schema';
-
 commit;

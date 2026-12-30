@@ -1,12 +1,10 @@
 begin;
-
 -- Additive provider-health metadata. Apply only to an isolated/test database first.
 alter table public.global_dropship_providers
   add column if not exists last_health_check_at timestamptz,
   add column if not exists health_status text,
   add column if not exists health_result jsonb not null default '{}'::jsonb,
   add column if not exists approved_permissions text[] not null default '{}';
-
 create table if not exists public.global_provider_health_checks (
   id uuid primary key default gen_random_uuid(),
   provider_id text not null references public.global_dropship_providers(id) on delete cascade,
@@ -23,7 +21,6 @@ create index if not exists global_provider_health_checks_provider_created_idx
   on public.global_provider_health_checks(provider_id,created_at desc);
 alter table public.global_provider_health_checks enable row level security;
 revoke all on public.global_provider_health_checks from anon,authenticated;
-
 insert into public.global_dropship_providers(id,display_name,integration_status,capabilities,public_status_message)
 values
   ('alibaba','Alibaba.com','awaiting_access','{}'::jsonb,'بانتظار اعتماد التطبيق وصلاحيات Open Platform الرسمية.'),
@@ -31,5 +28,4 @@ values
   ('1688','1688','awaiting_access','{}'::jsonb,'بانتظار اعتماد حساب وواجهات Open Platform الرسمية.'),
   ('temu','Temu','awaiting_access','{}'::jsonb,'بانتظار اعتماد حساب التطبيق والصلاحيات الإقليمية الرسمية.')
 on conflict(id) do nothing;
-
 commit;

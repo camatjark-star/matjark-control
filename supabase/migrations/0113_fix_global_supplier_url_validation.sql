@@ -59,6 +59,5 @@ begin
   return v_id;
 end;
 $$;
-
 revoke all on function public.create_global_dropship_supplier(text,text,text,text,text) from public,anon;
 grant execute on function public.create_global_dropship_supplier(text,text,text,text,text) to authenticated;

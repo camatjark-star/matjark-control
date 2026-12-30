@@ -1,5 +1,4 @@
 begin;
-
 -- OAuth and email/password signups create customer profiles only.
 -- Privileged roles must remain explicitly assigned by a super admin.
 create or replace function public.handle_new_user()
@@ -31,10 +30,7 @@ begin
   return new;
 end;
 $function$;
-
 revoke all on function public.handle_new_user() from public, anon, authenticated;
 grant execute on function public.handle_new_user() to service_role;
-
 notify pgrst,'reload schema';
-
 commit;

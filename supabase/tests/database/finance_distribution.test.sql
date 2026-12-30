@@ -17,7 +17,14 @@ values
  ('41000000-0000-0000-0000-000000000011','41000000-0000-0000-0000-000000000002','Distribution Store A','Merchant A','01000000000','distribution-merchant-a@example.test','cr-a','tax-a','address','front','back','approved',true),
  ('41000000-0000-0000-0000-000000000012','41000000-0000-0000-0000-000000000003','Distribution Store B','Merchant B','01000000001','distribution-merchant-b@example.test','cr-b','tax-b','address','front','back','approved',true),
  ('41000000-0000-0000-0000-000000000013','41000000-0000-0000-0000-000000000002','Empty Distribution Store','Merchant A','01000000002','distribution-merchant-a@example.test','cr-c','tax-c','address','front','back','rejected',false),
- ('41000000-0000-0000-0000-000000000014','41000000-0000-0000-0000-000000000002','Foreign Currency Store','Merchant A','01000000003','distribution-merchant-a@example.test','cr-d','tax-d','address','front','back','rejected',false);
+ ('41000000-0000-0000-0000-000000000014','41000000-0000-0000-0000-000000000002','Foreign Currency Store','Merchant A','01000000003','distribution-merchant-a@example.test','cr-d','tax-d','address','front','back','approved',true);
+insert into public.currencies(code,name_ar,name_en,symbol,decimal_places,rate_to_base,is_active,is_default,is_base)
+values('USD','دولار اختباري','Test dollar','USD',2,50,true,false,false)
+on conflict(code) do nothing;
+-- These USD rows represent pre-guard historical records. Bypass only the
+-- insert-time currency guard while creating their saved exchange snapshots.
+alter table public.orders disable trigger orders_currency_snapshot;
+alter table public.payments disable trigger payments_currency_snapshot;
 insert into public.orders(id,order_number,customer_id,vendor_id,status,payment_method,payment_status,subtotal,discount_amount,tax_amount,delivery_fee,service_fee,total_amount,currency,exchange_rate_to_base)
 values
  ('41000000-0000-0000-0000-000000000021','MJ-DIST-CASH','41000000-0000-0000-0000-000000000001','41000000-0000-0000-0000-000000000011','out_for_delivery','cash','pending',1000,100,50,10,5,965,'EGP',1),
@@ -27,26 +34,27 @@ values
  ('41000000-0000-0000-0000-000000000025','MJ-DIST-CASH-BATCH','41000000-0000-0000-0000-000000000001','41000000-0000-0000-0000-000000000011','out_for_delivery','cash','pending',100,0,0,0,0,100,'EGP',1),
  ('41000000-0000-0000-0000-000000000026','MJ-DIST-DELETE','41000000-0000-0000-0000-000000000001','41000000-0000-0000-0000-000000000011','pending','cash','pending',100,0,0,0,0,100,'EGP',1),
  ('41000000-0000-0000-0000-000000000027','MJ-DIST-USD','41000000-0000-0000-0000-000000000001','41000000-0000-0000-0000-000000000014','delivered','cash','pending',10,0,0,0,0,10,'USD',50);
-insert into public.currencies(code,name_ar,name_en,symbol,decimal_places,rate_to_base,is_active,is_default,is_base)
-values('USD','دولار اختباري','Test dollar','USD',2,50,false,false,false)
-on conflict(code) do nothing;
 insert into public.payments(id,order_id,method,status,amount,currency,receipt_path)
 values
  ('41000000-0000-0000-0000-000000000031','41000000-0000-0000-0000-000000000021','cash','pending',965,'EGP',null),
  ('41000000-0000-0000-0000-000000000032','41000000-0000-0000-0000-000000000022','instapay','pending',800,'EGP','distribution-test.receipt'),
- ('41000000-0000-0000-0000-000000000033','41000000-0000-0000-0000-000000000023','vodafone_cash','pending',500,'EGP','distribution-test.receipt'),
+ ('41000000-0000-0000-0000-000000000033','41000000-0000-0000-0000-000000000023','vodafone_cash','pending',500,'EGP','distribution-test-vodafone.receipt'),
  ('41000000-0000-0000-0000-000000000034','41000000-0000-0000-0000-000000000024','cash','pending',100,'EGP',null),
  ('41000000-0000-0000-0000-000000000035','41000000-0000-0000-0000-000000000025','cash','pending',100,'EGP',null),
  ('41000000-0000-0000-0000-000000000036','41000000-0000-0000-0000-000000000026','cash','pending',100,'EGP',null),
  ('41000000-0000-0000-0000-000000000037','41000000-0000-0000-0000-000000000027','cash','pending',10,'USD',null);
-insert into public.invoices(id,order_id,total_amount)
-values('41000000-0000-0000-0000-000000000039','41000000-0000-0000-0000-000000000026',100);
+alter table public.orders enable trigger orders_currency_snapshot;
+alter table public.payments enable trigger payments_currency_snapshot;
 insert into public.orders(id,order_number,customer_id,vendor_id,status,payment_method,payment_status,subtotal,total_amount,delivered_at)
 values('41000000-0000-0000-0000-000000000028','MJ-DIST-FAILED-COD','41000000-0000-0000-0000-000000000001','41000000-0000-0000-0000-000000000011','delivered','cash','failed',25,25,now());
 insert into public.payments(id,order_id,method,status,amount,currency,receipt_path)
 values('41000000-0000-0000-0000-000000000038','41000000-0000-0000-0000-000000000028','cash','failed',25,'EGP',null);
+-- This pending USD settlement is a legacy snapshot used to verify conversion
+-- of historical reserves under the current EGP-only settlement guard.
+alter table public.merchant_settlements disable trigger merchant_settlements_currency_snapshot;
 insert into public.merchant_settlements(id,vendor_id,amount,currency,status,method,exchange_rate_to_base,created_by)
 values('41000000-0000-0000-0000-000000000052','41000000-0000-0000-0000-000000000012',2,'USD','pending','bank_transfer',50,'41000000-0000-0000-0000-000000000004');
+alter table public.merchant_settlements enable trigger merchant_settlements_currency_snapshot;
 update public.profiles set staff_permissions_enforced=true where id='41000000-0000-0000-0000-000000000004';
 insert into public.staff_permission_grants(profile_id,permission_key) values
  ('41000000-0000-0000-0000-000000000004','settlements.manage'),
@@ -78,7 +86,10 @@ select lives_ok($$select public.review_payment('41000000-0000-0000-0000-00000000
 select lives_ok($$select public.review_payment('41000000-0000-0000-0000-000000000032','paid',null)$$,'confirmed InstaPay is recorded as received by administration');
 select lives_ok($$select public.review_payment('41000000-0000-0000-0000-000000000033','paid',null)$$,'confirmed Vodafone Cash is recorded as received by administration');
 select lives_ok($$select public.review_payment('41000000-0000-0000-0000-000000000035','paid',null,'merchant')$$,'second COD collection is confirmed for aggregate receipt allocation');
+reset role;
 select is((select collection_party from public.payments where id='41000000-0000-0000-0000-000000000031'),'merchant','cash collection owner is stored distinctly');
+set local role authenticated;
+select set_config('request.jwt.claim.sub','41000000-0000-0000-0000-000000000004',true);
 select is((select net_amount from public.merchant_ledger_entries where order_id='41000000-0000-0000-0000-000000000022' and entry_type='order_accrual'),720::numeric,'merchant net entitlement is after one commission deduction');
 select is((select sum(amount_base) from jsonb_to_recordset((public.get_merchant_finance_statement('41000000-0000-0000-0000-000000000011',now()-interval '1 day',now()+interval '1 day',1,50)->'items')) as x(amount_base numeric,entry_type text) where entry_type='payment_collection'),1865::numeric,'statement includes only confirmed collected payments');
 select ok((public.get_admin_merchant_finance_statement('41000000-0000-0000-0000-000000000011',now()-interval '1 day',now()+interval '1 day',1,50)->>'total_count')::integer>0,'admin finance statement RPC returns a paginated ledger to authorized staff');
@@ -88,6 +99,7 @@ select is((select gross_amount from public.merchant_ledger_entries where order_i
 select is((select gross_amount from public.merchant_ledger_entries where order_id='41000000-0000-0000-0000-000000000025' and idempotency_key like 'admin-cod:41000000-0000-0000-0000-000000000041:%'),35::numeric,'aggregate receipt continues to the next oldest COD due');
 select lives_ok($$select public.record_admin_cod_receipt('41000000-0000-0000-0000-000000000011',1000,'COD-RECEIPT-001','Batch COD remittance','41000000-0000-0000-0000-000000000041')$$,'repeated aggregate COD receipt call returns the original allocations');
 select is((select cod_due_base from public.get_admin_cod_receipt_summary('41000000-0000-0000-0000-000000000011')),65::numeric,'aggregate COD summary reports the remaining amount after the receipt');
+select set_config('request.jwt.claim.sub','41000000-0000-0000-0000-000000000005',true);
 select lives_ok($$select public.review_payment_refund('41000000-0000-0000-0000-000000000031','Customer refund','REFUND-COD-001','admin')$$,'owner can record a COD refund paid by administration');
 select is((select refund_party from public.payments where id='41000000-0000-0000-0000-000000000031'),'admin','actual refund payer is saved on the payment');
 select is((select net_amount from public.merchant_ledger_entries where order_id='41000000-0000-0000-0000-000000000021' and entry_type='payment_refund'),-965::numeric,'administration-funded COD refund is charged to the merchant account');
@@ -119,8 +131,9 @@ select is((select available from public.get_merchant_finance_summary('41000000-0
 select set_config('request.jwt.claim.sub','41000000-0000-0000-0000-000000000002',true);
 select is((select cash_due from public.get_merchant_finance_period_summary('41000000-0000-0000-0000-000000000011',now()-interval '1 day',now()+interval '1 day')),25::numeric,'failed COD payment on a delivered order remains outstanding');
 
-select throws_ok($$select public.get_merchant_finance_statement('41000000-0000-0000-0000-000000000011',null,null,1,50)$$,'42501',null,'merchant cannot open another store statement');
-select is((select count(*)::int from public.merchant_ledger_entries where vendor_id='41000000-0000-0000-0000-000000000011'),0,'RLS does not expose another store ledger rows');
+select throws_ok($$select public.get_merchant_finance_statement('41000000-0000-0000-0000-000000000012',null,null,1,50)$$,'42501',null,'merchant cannot open another store statement');
+select is((select count(*)::int from public.merchant_ledger_entries where vendor_id='41000000-0000-0000-0000-000000000012'),0,'RLS does not expose another store ledger rows');
+select set_config('request.jwt.claim.sub','41000000-0000-0000-0000-000000000003',true);
 select is((public.get_merchant_finance_statement('41000000-0000-0000-0000-000000000012',now()-interval '1 day',now()+interval '1 day',1,50)->>'closing_balance')::numeric,
   (select balance from public.get_merchant_finance_summary('41000000-0000-0000-0000-000000000012')),'paginated statement closing balance matches the account summary');
 
@@ -153,7 +166,7 @@ select is((select count(*)::int from public.orders where id='41000000-0000-0000-
 reset role;
 select is((select count(*)::int from public.orders where id='41000000-0000-0000-0000-000000000026' and admin_deleted_at is not null),1,'removed order remains stored for internal audit');
 select is((select count(*)::int from public.payments where id='41000000-0000-0000-0000-000000000036'),1,'payment record is retained internally');
-select is((select count(*)::int from public.invoices where id='41000000-0000-0000-0000-000000000039'),1,'invoice record is retained internally');
+select is((select count(*)::int from public.invoices where order_id='41000000-0000-0000-0000-000000000026'),1,'invoice record is retained internally');
 set local role authenticated;
 select set_config('request.jwt.claim.sub','41000000-0000-0000-0000-000000000005',true);
 select is(public.admin_delete_vendor('41000000-0000-0000-0000-000000000013'),'deleted','owner can delete a store with no historical references');
@@ -161,9 +174,13 @@ select is((select count(*)::int from public.vendors where id='41000000-0000-0000
 select is(public.admin_delete_vendor('41000000-0000-0000-0000-000000000011'),'linked','store with orders or ledger rows cannot be deleted');
 select is((select count(*)::int from public.vendors where id='41000000-0000-0000-0000-000000000011'),1,'linked store remains after delete is refused');
 select is(public.admin_delete_merchant_account('41000000-0000-0000-0000-000000000006'),'deleted','owner can delete an unreferenced merchant account');
+reset role;
 select is((select count(*)::int from auth.users where id='41000000-0000-0000-0000-000000000006'),0,'eligible account is removed from authentication');
 select is((select count(*)::int from public.profiles where id='41000000-0000-0000-0000-000000000006'),0,'eligible account profile is removed with authentication');
+set local role authenticated;
+select set_config('request.jwt.claim.sub','41000000-0000-0000-0000-000000000005',true);
 select is(public.admin_delete_merchant_account('41000000-0000-0000-0000-000000000002'),'linked','merchant account with owned stores and financial history cannot be deleted');
+reset role;
 select is((select count(*)::int from auth.users where id='41000000-0000-0000-0000-000000000002'),1,'linked merchant authentication remains after delete is refused');
 
 select * from finish();

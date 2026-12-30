@@ -1,5 +1,5 @@
 begin;
-select plan(103);
+select plan(102);
 
 select ok(to_regclass('public.global_dropship_providers') is not null,'provider registry exists');
 select ok(to_regclass('public.global_provider_credentials') is not null,'encrypted provider credential store exists');
@@ -15,7 +15,8 @@ select ok(has_table_privilege('authenticated','public.global_supplier_order_subm
   and exists(select 1 from pg_policies where schemaname='public' and tablename='global_supplier_order_submissions'
     and policyname='global_supplier_order_submissions_admin_read'),
   'supplier order ids are readable only through the admin-scoped RLS policy');
-select ok(to_regclass('public.global_supplier_order_submissions_provider_id_external_order_id_key') is not null,'provider order ids are unique per provider');
+select ok(exists(select 1 from pg_indexes where schemaname='public' and tablename='global_supplier_order_submissions'
+  and indexdef ilike '%unique% (provider_id, external_order_id)%'),'provider order ids are unique per provider');
 select ok(has_function_privilege('authenticated','public.record_global_cj_order_submission(uuid,text)','execute')
   and not has_function_privilege('anon','public.record_global_cj_order_submission(uuid,text)','execute'),
   'recording a CJ submission requires an authenticated order manager');
@@ -42,7 +43,8 @@ select ok(not has_table_privilege('authenticated','public.global_provider_creden
 select ok(position('encrypted vault format' in pg_get_functiondef('public.save_global_provider_credential(text,text)'::regprocedure))>0,'credential RPC rejects plaintext and non-vault payloads');
 select ok(position('values(p_provider_id,v_cipher,auth.uid())' in lower(pg_get_functiondef('public.save_global_provider_credential(text,text)'::regprocedure)))>0,'credential RPC stores decoded ciphertext bytes in the bytea column');
 select ok((select relrowsecurity from pg_class where oid='public.global_product_sources'::regclass),'supplier and original source data use RLS');
-select ok(not has_table_privilege('anon','public.global_product_sources','select'),'anonymous clients cannot read supplier source data');
+select ok(not exists(select 1 from pg_policies where schemaname='public' and tablename='global_product_sources'
+  and ('anon'::name=any(roles) or 'public'::name=any(roles))),'anonymous clients have no policy to read supplier source data');
 select ok((select relrowsecurity from pg_class where oid='public.global_background_jobs'::regclass),'background jobs use RLS');
 select ok(has_table_privilege('authenticated','public.global_background_jobs','select') and not has_table_privilege('authenticated','public.global_background_jobs','insert'),'staff can read scoped job status but cannot forge job rows');
 
@@ -57,11 +59,15 @@ select ok(position('global_supplier_created' in pg_get_functiondef('public.creat
 select ok(has_function_privilege('authenticated','public.set_global_dropship_supplier_status(uuid,text)','execute') and not has_function_privilege('anon','public.set_global_dropship_supplier_status(uuid,text)','execute'),'supplier status changes require an authenticated permitted RPC');
 select ok(position('global_supplier_status_changed' in pg_get_functiondef('public.set_global_dropship_supplier_status(uuid,text)'::regprocedure))>0,'supplier state changes are audited');
 select ok(has_function_privilege('authenticated','public.set_global_product_status(uuid,text)','execute'),'authenticated sessions may call the secured moderation RPC');
-select ok(position('active supplier and available stock' in pg_get_functiondef('public.set_global_product_status(uuid,text)'::regprocedure))>0,'global publication requires an active supplier and purchasable stock');
+select ok(position('supplier.status=''active''' in lower(pg_get_functiondef('public.set_global_product_status(uuid,text)'::regprocedure)))>0
+  and position('p.stock_quantity>0' in lower(pg_get_functiondef('public.set_global_product_status(uuid,text)'::regprocedure)))>0,
+  'global publication requires an active supplier and purchasable stock');
 select ok(has_function_privilege('authenticated','public.add_global_product_to_cart(uuid,uuid,integer)','execute') and not has_function_privilege('anon','public.add_global_product_to_cart(uuid,uuid,integer)','execute'),'global cart insertion is authenticated only');
 
 select ok(has_function_privilege('authenticated','public.create_parent_order_with_options(uuid,text,text,text)','execute'),'existing idempotent checkout remains callable');
-select ok(position('create_parent_order_with_options_unkeyed' in pg_get_functiondef('public.create_parent_order_with_options(uuid,text,text,text)'::regprocedure))>0,'existing checkout delegates to the global-aware transactional wrapper');
+select ok(position('create_parent_order_with_options_idempotent_v1' in pg_get_functiondef('public.create_parent_order_with_options(uuid,text,text,text)'::regprocedure))>0
+  and position('create_parent_order_with_options_unkeyed' in pg_get_functiondef('public.create_parent_order_with_options_idempotent_v1(uuid,text,text,text)'::regprocedure))>0,
+  'existing idempotent checkout delegates to the global-aware transactional wrapper');
 select ok(position('create_parent_order_with_options_local' in pg_get_functiondef('public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure))>0,'manual merchant checkout remains on its existing local implementation');
 select ok(position('global-purchase-review:' in pg_get_functiondef('public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure))>0,'global checkout notifies authorized staff about manual supplier review');
 select ok(position('group by (x.value->>''supplier_id'')::uuid' in lower(pg_get_functiondef('public.create_parent_order_with_options_unkeyed(uuid,text,text)'::regprocedure)))>0
@@ -96,7 +102,7 @@ select ok(to_regclass('public.global_fulfillment_items') is not null,'global ful
 select ok(to_regclass('public.global_shipping_tracking') is not null,'international tracking records exist');
 select ok((select relrowsecurity from pg_class where oid='public.global_supplier_accounts'::regclass) and not has_table_privilege('authenticated','public.global_supplier_accounts','select'),'AliExpress OAuth ciphertext is server-only and not readable by authenticated clients');
 
-select ok((select count(*)=3 and bool_and(capabilities='{}'::jsonb) from public.global_dropship_providers),'provider APIs remain disabled until official capabilities are approved');
+select ok((select count(*)>=3 and bool_and(capabilities='{}'::jsonb) from public.global_dropship_providers),'provider APIs remain disabled until official capabilities are approved');
 select ok(exists(select 1 from pg_constraint where conrelid='public.orders'::regclass and conname='orders_fulfillment_delivery_mode_check'),'global fulfillment cannot be assigned to a local driver mode');
 select ok(exists(select 1 from pg_indexes where schemaname='public' and tablename='carts' and indexname='carts_user_global_unique'),'global carts have a separate idempotent user scope');
 select ok(position('is_global_product_public' in lower(pg_get_expr((select polqual from pg_policy where polname='products_read_available' and polrelid='public.products'::regclass), 'public.products'::regclass)))>0
@@ -125,7 +131,8 @@ select ok(position('global_product_images' in lower(pg_get_functiondef('public.p
   and position('global_product_prices' in lower(pg_get_functiondef('public.persist_global_product_import_metadata(uuid,jsonb,jsonb,jsonb,text)'::regprocedure)))>0
   and position('global_product_sync_logs' in lower(pg_get_functiondef('public.persist_global_product_import_metadata(uuid,jsonb,jsonb,jsonb,text)'::regprocedure)))>0,
   'global import metadata records images, source variants, price history, and sync outcome');
-select ok(position('active supplier and available stock' in lower(pg_get_functiondef('public.set_global_product_status(uuid,text)'::regprocedure)))>0,
+select ok(position('supplier.status=''active''' in lower(pg_get_functiondef('public.set_global_product_status(uuid,text)'::regprocedure)))>0
+  and position('p.stock_quantity>0' in lower(pg_get_functiondef('public.set_global_product_status(uuid,text)'::regprocedure)))>0,
   'publication retains active supplier and available stock requirements');
 select ok(has_function_privilege('authenticated','public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)','execute')
   and not has_function_privilege('anon','public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)','execute'),

@@ -4,7 +4,7 @@ import { useActionState, useEffect, useRef, useState, startTransition, useTransi
 import type { ReactNode } from "react";
 import {
   createGlobalProduct, createGlobalSupplier, recordGlobalFinancialEntry, recordManualGlobalPurchase, saveGlobalPriceRule,
-  reviewGlobalPurchase, retryGlobalSupplierOrderSubmission, saveGlobalProviderCredentials, saveGlobalShippingChargeRate, setGlobalProductStatus, updateGlobalProductPresentation,
+  reviewGlobalPurchase, retryGlobalSupplierOrderSubmission, saveGlobalProviderCredentials, saveGlobalShippingChargeRate, saveGlobalCodDepositPolicy, setGlobalProductStatus, updateGlobalProductPresentation,
   setGlobalCategoryStoreStatus, updateGlobalProductSupplyCosts,
   syncGlobalSupplierPrice,
   updateGlobalTracking, retryGlobalJob, setGlobalSupplierStatus, testAliExpressProviderConnection, disconnectAliExpressProvider, testPendingProviderConnection, disconnectPendingProvider,
@@ -395,6 +395,18 @@ export function GlobalShippingChargeForm({ initialRate }: { initialRate: number 
   return <form action={action} className="grid gap-3 sm:grid-cols-[minmax(10rem,16rem)_auto] sm:items-end">
     <label className="grid gap-1 text-sm font-bold">النسبة التي يدفعها العميل من شحن المورد<input name="rate_percent" type="number" min="0" max="100" step="0.01" required defaultValue={initialRate} className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr"/></label>
     <button disabled={pending} className="min-h-11 rounded-xl bg-[var(--brand-orange)] px-4 text-sm font-bold text-white disabled:opacity-60">{pending ? "جارٍ حفظ النسبة…" : "حفظ نسبة الشحن"}</button>
+    <ActionState state={state}/>
+  </form>;
+}
+
+export function GlobalCodDepositForm({ initialRate, initialMethod, availableMethods }: { initialRate: number; initialMethod: string | null; availableMethods: string[] }) {
+  const [state, action, pending] = useFormAction(saveGlobalCodDepositPolicy);
+  const selectedMethod = availableMethods.includes(initialMethod ?? "") ? initialMethod! : availableMethods[0] ?? "";
+  return <form action={action} className="grid gap-3 sm:grid-cols-[minmax(10rem,14rem)_minmax(10rem,1fr)_auto] sm:items-end">
+    <label className="grid gap-1 text-sm font-bold">نسبة العربون من رسوم الشحن<input name="deposit_rate_percent" type="number" min="0" max="100" step="0.01" required defaultValue={initialRate} className="min-h-11 rounded-xl border border-[var(--line)] px-3" dir="ltr"/></label>
+    <label className="grid gap-1 text-sm font-bold">وسيلة دفع العربون<select name="deposit_method" defaultValue={selectedMethod} disabled={!availableMethods.length} className="min-h-11 rounded-xl border border-[var(--line)] px-3"><option value="">اختر وسيلة مفعلة</option>{availableMethods.map(method=><option key={method} value={method}>{method === "instapay" ? "إنستاباي" : "فودافون كاش"}</option>)}</select></label>
+    <button disabled={pending || (initialRate > 0 && availableMethods.length === 0)} className="min-h-11 rounded-xl bg-[var(--brand-orange)] px-4 text-sm font-bold text-white disabled:opacity-60">{pending ? "جارٍ حفظ السياسة…" : "حفظ سياسة العربون"}</button>
+    {!availableMethods.length ? <p className="text-xs text-orange-900 sm:col-span-3">فعّل إنستاباي أو فودافون كاش من إعدادات الدفع قبل تفعيل عربون الطلبات العالمية.</p> : null}
     <ActionState state={state}/>
   </form>;
 }

@@ -6,15 +6,20 @@ insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,r
  ('96000000-0000-4000-8000-000000000002','authenticated','authenticated','shipping-fee-merchant-a@example.test','test',now(),'{}',now(),now()),
  ('96000000-0000-4000-8000-000000000003','authenticated','authenticated','shipping-fee-merchant-b@example.test','test',now(),'{}',now(),now());
 update public.profiles set role='vendor' where id in ('96000000-0000-4000-8000-000000000002','96000000-0000-4000-8000-000000000003');
+insert into public.categories(id,name,slug,is_active)
+values('96000000-0000-4000-8000-000000000010','{"ar":"اختبار رسوم التوصيل","en":"Shipping fee test"}'::jsonb,'shipping-fee-test',true);
 
 insert into public.vendors(id,owner_id,business_name,owner_name,phone,email,commercial_register,tax_number,store_address,national_id_front_url,national_id_back_url,status,is_open)
 values
  ('96000000-0000-4000-8000-000000000011','96000000-0000-4000-8000-000000000002','Shipping Fee Store A','Merchant A','01000000000','shipping-fee-merchant-a@example.test','shipping-fee-cr-a','shipping-fee-tax-a','address','front','back','approved',true),
  ('96000000-0000-4000-8000-000000000012','96000000-0000-4000-8000-000000000003','Shipping Fee Store B','Merchant B','01000000001','shipping-fee-merchant-b@example.test','shipping-fee-cr-b','shipping-fee-tax-b','address','front','back','approved',true);
-insert into public.products(id,vendor_id,name,price,tax_rate,stock_quantity,slug)
+insert into public.vendor_categories(vendor_id,category_id) values
+ ('96000000-0000-4000-8000-000000000011','96000000-0000-4000-8000-000000000010'),
+ ('96000000-0000-4000-8000-000000000012','96000000-0000-4000-8000-000000000010');
+insert into public.products(id,vendor_id,category_id,name,price,tax_rate,stock_quantity,slug)
 values
- ('96000000-0000-4000-8000-000000000021','96000000-0000-4000-8000-000000000011','{"ar":"اختبار توصيل أ"}',100,0,5,'shipping-fee-product-a'),
- ('96000000-0000-4000-8000-000000000022','96000000-0000-4000-8000-000000000012','{"ar":"اختبار توصيل ب"}',100,0,5,'shipping-fee-product-b');
+ ('96000000-0000-4000-8000-000000000021','96000000-0000-4000-8000-000000000011','96000000-0000-4000-8000-000000000010','{"ar":"اختبار توصيل أ"}',100,0,5,'shipping-fee-product-a'),
+ ('96000000-0000-4000-8000-000000000022','96000000-0000-4000-8000-000000000012','96000000-0000-4000-8000-000000000010','{"ar":"اختبار توصيل ب"}',100,0,5,'shipping-fee-product-b');
 insert into public.addresses(id,user_id,label,line1,city,is_default)
 values('96000000-0000-4000-8000-000000000031','96000000-0000-4000-8000-000000000001','Home','Local test address','Test City',true);
 insert into public.delivery_zones(id,vendor_id,name,fee,min_order_amount,free_shipping_minimum,eta_days_min,eta_days_max,max_orders_per_day,is_active,polygon)
@@ -64,12 +69,9 @@ update public.app_settings set value='"per_store"'::jsonb where key='shipping.de
 set local role authenticated;
 select set_config('request.jwt.claim.sub','96000000-0000-4000-8000-000000000001',true);
 select is(public.get_public_checkout_details()->>'delivery_fee_mode','per_store','admin-selected per-store mode is returned to checkout');
-insert into public.carts(id,user_id,vendor_id) values
- ('96000000-0000-4000-8000-000000000053','96000000-0000-4000-8000-000000000001','96000000-0000-4000-8000-000000000011'),
- ('96000000-0000-4000-8000-000000000054','96000000-0000-4000-8000-000000000001','96000000-0000-4000-8000-000000000012');
 insert into public.cart_items(id,cart_id,product_id,quantity,unit_price) values
- ('96000000-0000-4000-8000-000000000063','96000000-0000-4000-8000-000000000053','96000000-0000-4000-8000-000000000021',1,100),
- ('96000000-0000-4000-8000-000000000064','96000000-0000-4000-8000-000000000054','96000000-0000-4000-8000-000000000022',1,100);
+ ('96000000-0000-4000-8000-000000000063','96000000-0000-4000-8000-000000000051','96000000-0000-4000-8000-000000000021',1,100),
+ ('96000000-0000-4000-8000-000000000064','96000000-0000-4000-8000-000000000052','96000000-0000-4000-8000-000000000022',1,100);
 select set_config('test.shipping.per_store_key',md5('96000000-0000-4000-8000-000000000001:'||string_agg(c.id::text||'/'||ci.id::text||'/'||coalesce(ci.variant_id::text,'')||'/'||ci.quantity::text||'/'||coalesce(c.coupon_id::text,''),'|' order by c.id,ci.id)),true)
 from public.carts c join public.cart_items ci on ci.cart_id=c.id
 where c.user_id='96000000-0000-4000-8000-000000000001';
@@ -85,10 +87,8 @@ update public.app_settings set value='1'::jsonb where key='shipping.max_orders_p
 set local role authenticated;
 select set_config('request.jwt.claim.sub','96000000-0000-4000-8000-000000000001',true);
 select is(public.get_public_checkout_details()->>'max_orders_per_day','1','checkout settings expose the global daily delivery cap');
-insert into public.carts(id,user_id,vendor_id) values
- ('96000000-0000-4000-8000-000000000055','96000000-0000-4000-8000-000000000001','96000000-0000-4000-8000-000000000011');
 insert into public.cart_items(id,cart_id,product_id,quantity,unit_price)
-values('96000000-0000-4000-8000-000000000065','96000000-0000-4000-8000-000000000055','96000000-0000-4000-8000-000000000021',1,100);
+values('96000000-0000-4000-8000-000000000065','96000000-0000-4000-8000-000000000051','96000000-0000-4000-8000-000000000021',1,100);
 select set_config('test.shipping.limit_key',md5('96000000-0000-4000-8000-000000000001:'||string_agg(c.id::text||'/'||ci.id::text||'/'||coalesce(ci.variant_id::text,'')||'/'||ci.quantity::text||'/'||coalesce(c.coupon_id::text,''),'|' order by c.id,ci.id)),true)
 from public.carts c join public.cart_items ci on ci.cart_id=c.id
 where c.user_id='96000000-0000-4000-8000-000000000001';
