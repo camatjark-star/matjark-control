@@ -24,6 +24,25 @@ test("control OAuth callback is exact and has no extra query", async () => {
   assert.equal(adminCallback.searchParams.get("next"), "/admin/dropshipping");
 });
 
+test("control OAuth callback preserves only a safe internal destination", async () => {
+  const { getControlCallbackUrl } = await import("../src/lib/app-origins");
+  const requestedNext = "/admin/orders?status=open";
+  const callback = new URL(getControlCallbackUrl(requestedNext));
+
+  assert.equal(callback.pathname, "/auth/callback");
+  assert.deepEqual([...callback.searchParams.keys()], ["next"]);
+  assert.equal(callback.searchParams.get("next"), requestedNext);
+
+  for (const destination of ["//evil.example", "/\\evil.example", "https://evil.example/admin"]) {
+    const unsafeCallback = new URL(getControlCallbackUrl(destination));
+    assert.equal(unsafeCallback.searchParams.has("next"), false);
+    assert.equal(
+      new URL(safeAuthDestination(destination, "/admin"), callback.origin).origin,
+      callback.origin,
+    );
+  }
+});
+
 test("post-auth routing separates admin, merchant, customer and driver roles", async () => {
   const { getPostAuthDestination } = await import("../src/lib/app-origins");
   assert.equal(getPostAuthDestination("super_admin", "/admin/dropshipping"), "/admin/dropshipping");
