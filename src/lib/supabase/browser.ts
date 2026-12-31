@@ -10,5 +10,11 @@ export function createClient() {
     cookieOptions: process.env.NODE_ENV === "production"
       ? { sameSite: "lax", secure: true }
       : { name: "matjark-control-auth" },
+    auth: {
+      flowType: "pkce",
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
+      persistSession: true,
+    },
   });
 }

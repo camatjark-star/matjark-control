@@ -191,6 +191,7 @@ export async function saveGlobalProviderCredentials(form: FormData) {
     }
     console.info("matjark_provider_credentials_save", JSON.stringify({ operation: "save_credentials", provider, durationMs: Date.now() - startedAt, result: "success" }));
     revalidatePath("/admin/dropshipping");
+    revalidatePath("/admin/integrations");
     return { ok: true, message: provider === "aliexpress" ? "حُفظت بيانات AliExpress مشفرة. اضغط بدء التفويض لإكمال تسجيل الحساب." : provider === "cj" ? "حُفظ مفتاح CJ مشفرًا. اضغط اختبار الاتصال للتحقق الفعلي من صلاحيات الحساب." : "حُفظت بيانات الربط مشفرة. الاتصال لم يُختبر بعد." };
   } catch (error) {
     const message = error instanceof Error && error.message.startsWith("DROPSHIPPING_ENCRYPTION_KEY_")
@@ -221,12 +222,14 @@ export async function testAliExpressProviderConnection(): Promise<{ ok: boolean;
     const { error: auditError } = await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "api_test", outcome: "success", metadata: {} });
     if (auditError) throw new Error("ALIEXPRESS_API_TEST_AUDIT_FAILED");
     revalidatePath("/admin/dropshipping");
+    revalidatePath("/admin/integrations");
     return { ok: true, message: `نجح اختبار AliExpress · زمن الاستجابة ${Date.now() - startedAt}ms` };
   } catch (error) {
     const code = error instanceof Error ? error.message : "ALIEXPRESS_API_TEST_FAILED";
     await admin.from("global_dropship_providers").update({ integration_status: "error", public_status_message: "فشل اختبار AliExpress؛ لم يُعلن استيراد أو شراء جاهز.", last_error_code: code.slice(0, 80) }).eq("id", "aliexpress");
     await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "api_test", outcome: "failure", metadata: { code: code.slice(0, 80) } });
     revalidatePath("/admin/dropshipping");
+    revalidatePath("/admin/integrations");
     return { ok: false, message: `${code} · زمن الاستجابة ${Date.now() - startedAt}ms` };
   }
 }
@@ -244,6 +247,7 @@ export async function testPendingProviderConnection(form: FormData): Promise<{ o
   const { error } = await db.rpc("set_global_provider_connection_status", { p_provider_id: provider, p_status: "awaiting_access" });
   if (error) return { ok: false, message: "تعذر حفظ حالة المنصة. أعد المحاولة أو افحص Migration 0109." };
   revalidatePath("/admin/dropshipping");
+  revalidatePath("/admin/integrations");
   return { ok: false, message: messages[provider] ?? "هذه المنصة بانتظار اعتماد رسمي للاختبار." };
 }
 
@@ -253,6 +257,7 @@ export async function disconnectPendingProvider(form: FormData): Promise<{ ok: b
   const { error } = await db.rpc("remove_global_provider_credential", { p_provider_id: provider });
   if (error) return { ok: false, message: "تعذر فصل بيانات المنصة المشفرة." };
   revalidatePath("/admin/dropshipping");
+  revalidatePath("/admin/integrations");
   return { ok: true, message: "تم فصل بيانات المنصة المحلية المشفرة." };
 }
 
@@ -265,6 +270,7 @@ export async function disconnectAliExpressProvider(): Promise<{ ok: boolean; mes
   const { error: credentialError } = await db.rpc("remove_global_provider_credential", { p_provider_id: "aliexpress" });
   if (credentialError) return { ok: false, message: "تم إبطال التوكن، لكن تعذر حذف إعدادات التطبيق المشفرة أو تسجيل الفصل." };
   revalidatePath("/admin/dropshipping");
+  revalidatePath("/admin/integrations");
   return { ok: true, message: "تم فصل حساب AliExpress وحذف بيانات الربط المحلية." };
 }
 
@@ -817,8 +823,30 @@ export async function setGlobalProductStatus(form: FormData) {
   if (status === "published") {
     const { data: source, error: translationError } = await db.from("global_product_sources")
       .select("translation_status").eq("product_id", productId).maybeSingle();
-    if (translationError || source?.translation_status !== "complete") {
-      return { ok: false, message: "لا يمكن نشر المنتج قبل اكتمال العنوان والوصف والخيارات والمواصفات العربية. راجع شاشة التعريب ثم أعد النشر." };
+    if (translationError) {
+      return { ok: false, message: "تعذر التحقق من حالة التعريب. لم يتم نشر المنتج." };
+    }
+    if (source?.translation_status !== "complete") {
+      try {
+        const result = await translateGlobalProductRow(db, productId);
+        if (result.status !== "complete") {
+          const message = result.status === "failed"
+            ? "تعذرت الترجمة الآلية للمنتج. تحقق من إعداد DeepL ثم أعد محاولة النشر."
+            : "تعذر اكتمال الترجمة الآلية قبل النشر. راجع بيانات المصدر وحاول النشر مجددًا.";
+          return { ok: false, message };
+        }
+      } catch (error) {
+        console.error("matjark_global_product_publish_translation", JSON.stringify({
+          operation: "auto_translate_before_publish",
+          code: error instanceof Error ? error.message.slice(0, 80) : "TRANSLATION_FAILED",
+        }));
+        return { ok: false, message: "تعذر إكمال ترجمة المنتج آليًا قبل النشر. لم يتم نشره." };
+      }
+    }
+    const { data: translatedSource, error: translatedSourceError } = await db.from("global_product_sources")
+      .select("translation_status").eq("product_id", productId).maybeSingle();
+    if (translatedSourceError || translatedSource?.translation_status !== "complete") {
+      return { ok: false, message: "لم تكتمل ترجمة الاسم والوصف والخيارات والمواصفات العربية. لم يتم النشر." };
     }
   }
   const { error } = await db.rpc("set_global_product_status", { p_product_id: productId, p_status: status });
@@ -940,8 +968,10 @@ export async function updateGlobalProductPresentation(form: FormData) {
             ? "المنتج أو التصنيف لم يعد موجودًا؛ أعد تحميل الصفحة واختر تصنيفًا نشطًا."
             : error.code === "42501"
               ? "لا تملك صلاحية تعديل المنتجات العالمية."
-              : error.code === "PGRST202" || error.code === "42883"
-          ? "تحديث المنتج مع الترجمات غير متاح؛ طبّق Migration 0126 ثم حدّث مخطط PostgREST."
+              : error.code === "PGRST202"
+              ? "قاعدة Control لا تعرض دالة تحديث المنتج في مخطط PostgREST. Migration 0151 من Control تعيد الدالتين وتحدّث المخطط."
+              : error.code === "42883"
+                ? "قاعدة Control تفتقد دالة العرض الأساسية التي تستدعيها ترجمة المنتج. Migration 0151 من Control تعيد الدالتين وتحدّث المخطط."
                 : `تعذر تحديث بيانات العرض (رمز قاعدة البيانات ${error.code}). لم تُحفظ التغييرات.`;
       return { ok: false, message };
     }

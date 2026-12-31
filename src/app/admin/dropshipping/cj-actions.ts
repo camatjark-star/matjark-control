@@ -76,11 +76,13 @@ export async function testCjProviderConnection() {
     const { error } = await db.rpc("set_global_provider_connection_status", { p_provider_id: "cj", p_status: "connected", p_error_code: null });
     if (error) return { ok: false, message: "نجح طلب CJ لكن تعذر حفظ حالة الاتصال. تحقق من Migration 0109 وصلاحيات النظام." };
     revalidatePath("/admin/dropshipping");
+    revalidatePath("/admin/integrations");
     const elapsedMs = Date.now() - startedAt;
     return { ok: true, message: `Authentication: Success · API Request: Success · HTTP: 200 · Provider Code: 200 · Response Time: ${elapsedMs}ms` };
   } catch (error) {
     await db.rpc("set_global_provider_connection_status", { p_provider_id: "cj", p_status: "error", p_error_code: errorCode(error) });
     revalidatePath("/admin/dropshipping");
+    revalidatePath("/admin/integrations");
     const elapsedMs = Date.now() - startedAt;
     const diagnostic = error instanceof CjApiError
       ? ` · HTTP ${error.httpStatus ?? "—"} · Provider Code ${error.code ?? "—"}${error.requestId ? ` · Request ID ${error.requestId}` : ""}`
@@ -94,6 +96,7 @@ export async function removeCjProviderCredentials() {
   const { error } = await db.rpc("remove_global_provider_credential", { p_provider_id: "cj" });
   if (error) return { ok: false, message: "تعذر حذف بيانات CJ. تحقق من Migration 0109 وصلاحية إدارة النظام." };
   revalidatePath("/admin/dropshipping");
+  revalidatePath("/admin/integrations");
   return { ok: true, message: "حُذفت بيانات الربط المحلية المشفرة من Matjark." };
 }
 

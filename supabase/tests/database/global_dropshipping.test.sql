@@ -1,5 +1,5 @@
 begin;
-select plan(102);
+select plan(131);
 
 select ok(to_regclass('public.global_dropship_providers') is not null,'provider registry exists');
 select ok(to_regclass('public.global_provider_credentials') is not null,'encrypted provider credential store exists');
@@ -137,6 +137,12 @@ select ok(position('supplier.status=''active''' in lower(pg_get_functiondef('pub
 select ok(has_function_privilege('authenticated','public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)','execute')
   and not has_function_privilege('anon','public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)','execute'),
   'global product presentation edits require an authenticated catalog manager');
+select ok(to_regprocedure('public.update_global_product_presentation_with_localization(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb,jsonb,jsonb,text)') is not null
+  and has_function_privilege('authenticated','public.update_global_product_presentation_with_localization(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb,jsonb,jsonb,text)','execute')
+  and has_function_privilege('service_role','public.update_global_product_presentation_with_localization(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb,jsonb,jsonb,text)','execute')
+  and not has_function_privilege('anon','public.update_global_product_presentation_with_localization(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb,jsonb,jsonb,text)','execute')
+  and position('public.update_global_product_presentation(' in lower(pg_get_functiondef('public.update_global_product_presentation_with_localization(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb,jsonb,jsonb,text)'::regprocedure)))>0,
+  'translation-aware presentation RPC and its secure dependency are installed');
 select ok(position('global_product_prices' in lower(pg_get_functiondef('public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)'::regprocedure)))>0
   and position('supplier_cost' in lower(pg_get_functiondef('public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)'::regprocedure)))>0,
   'presentation edits append price history while retaining supplier cost snapshots');
@@ -206,6 +212,107 @@ select ok(position('customer' in pg_get_functiondef('public.handle_new_user()'::
   and position('ca.markode' in pg_get_functiondef('public.handle_new_user()'::regprocedure))=0
   and position('ca.matjark' in pg_get_functiondef('public.handle_new_user()'::regprocedure))=0,
   'new authenticated profiles default to customer and OAuth cannot grant privileged roles');
+
+select ok(to_regprocedure('public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)') is not null,
+  'global product presentation dependency exists with the 0126 signature');
+select ok((select prorettype='boolean'::regtype from pg_proc
+    where oid='public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)'::regprocedure),
+  'global product presentation retains its boolean return type');
+select ok((select prosecdef and proconfig @> array['search_path=""']
+    from pg_proc where oid='public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)'::regprocedure),
+  'global product presentation is SECURITY DEFINER with an empty search path');
+select ok(has_function_privilege('authenticated','public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)','execute')
+  and not has_function_privilege('anon','public.update_global_product_presentation(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb)','execute'),
+  'global product presentation is executable by authenticated catalog users only');
+select ok(position('public.update_global_product_presentation(' in lower(pg_get_functiondef('public.update_global_product_presentation_with_localization(uuid,jsonb,jsonb,uuid,jsonb,numeric,numeric,integer,integer,jsonb,jsonb,jsonb,text)'::regprocedure)))>0,
+  'localization wrapper calls the restored presentation dependency');
+
+select ok((select count(*)=0 from public.local_category_stores
+    where store_slug='local-products' and category_id is null and status='active'),
+  'local platform storefronts are scoped to categories');
+select ok((select position('local_store_id' in lower(pg_get_constraintdef(oid)))>0
+  and position('vendor_id is null' in lower(pg_get_constraintdef(oid)))>0
+  from pg_constraint where conrelid='public.orders'::regclass and conname='orders_fulfillment_owner_check'),
+  'local orders support a category store owner without assigning a merchant');
+select ok(has_column('public','local_dropship_orders','local_store_id')
+  and has_column('public','local_dropship_settlements','local_store_id'),
+  'supplier orders and settlements preserve central store ownership separately');
+select ok(position('local_store_id' in lower(pg_get_functiondef('public.create_parent_order_with_options_local(uuid,text,text)'::regprocedure)))>0,
+  'local checkout snapshots category store ownership into child orders');
+select ok(position('local_dropship_platform_store_products' in lower(pg_get_functiondef('public.enqueue_local_dropship_order_item_row(public.order_items)'::regprocedure)))>0
+  and position('on conflict(order_item_id) do nothing' in lower(pg_get_functiondef('public.enqueue_local_dropship_order_item_row(public.order_items)'::regprocedure)))>0,
+  'supplier fulfillment handles platform products and makes retries idempotent');
+select ok(position('local_dropship_' in lower(pg_get_functiondef('public.get_my_platform_driver_offers()'::regprocedure)))=0,
+  'driver offers do not expose supplier source or cost data');
+select ok(position('local_store_id' in lower(pg_get_functiondef('public.get_admin_payments_page(text,integer,integer)'::regprocedure)))>0,
+  'admin payment projection includes local category store order ownership');
+
+select ok((select position('carrier' in lower(pg_get_constraintdef(oid)))>0
+    from pg_constraint where conrelid='public.orders'::regclass and conname='orders_delivery_driver_type_check')
+  and (select position('carrier' in lower(pg_get_constraintdef(oid)))>0
+    from pg_constraint where conrelid='public.orders'::regclass and conname='orders_fulfillment_delivery_mode_check'),
+  'local supplier fulfillment can use a carrier without a driver assignment');
+select ok(position('local_dropship_store_products' in lower(pg_get_functiondef('public.create_parent_order_with_options_local(uuid,text,text)'::regprocedure)))>0
+  and position('then ''carrier''' in lower(pg_get_functiondef('public.create_parent_order_with_options_local(uuid,text,text)'::regprocedure)))>0,
+  'merchant supplier products are separated into carrier fulfillment orders');
+select ok(position('not exists(select 1 from public.local_dropship_store_products' in lower(pg_get_functiondef('public.create_parent_order_with_options_local(uuid,text,text)'::regprocedure)))>0,
+  'merchant supplier items do not receive merchant coupons');
+select ok(position('vendor_id is not null' in lower(pg_get_functiondef('public.get_my_platform_driver_offers()'::regprocedure)))>0
+  and position('local_store_id is null' in lower(pg_get_functiondef('public.get_my_platform_driver_offers()'::regprocedure)))>0
+  and position('delivery_driver_type=''platform''' in lower(pg_get_functiondef('public.get_my_platform_driver_offers()'::regprocedure)))>0,
+  'platform drivers see offers only for registered merchant stores');
+select ok(position('vendor_id is not null' in lower(pg_get_functiondef('public.get_platform_driver_manual_queue()'::regprocedure)))>0
+  and position('local_store_id is null' in lower(pg_get_functiondef('public.get_platform_driver_manual_queue()'::regprocedure)))>0,
+  'manual driver dispatch queue excludes platform and supplier orders');
+select ok(position('only registered merchant store orders can be accepted by drivers' in lower(pg_get_functiondef('public.respond_to_platform_driver_offer(uuid,text)'::regprocedure)))>0,
+  'driver offer acceptance enforces merchant ownership on the server');
+select ok(position('delivery_driver_type=''carrier''' in lower(pg_get_functiondef('public.advance_platform_driver_dispatch(uuid)'::regprocedure)))>0
+  and position('carrier_fulfilled' in lower(pg_get_functiondef('public.advance_platform_driver_dispatch(uuid)'::regprocedure)))>0,
+  'carrier orders do not enter platform driver dispatch');
+select ok(position('vendor_id' in lower(pg_get_functiondef('public.enqueue_local_dropship_order_item_row(public.order_items)'::regprocedure)))>0
+  and position('local_store_id' in lower(pg_get_functiondef('public.enqueue_local_dropship_order_item_row(public.order_items)'::regprocedure)))>0
+  and position('on conflict(order_item_id) do nothing' in lower(pg_get_functiondef('public.enqueue_local_dropship_order_item_row(public.order_items)'::regprocedure)))>0,
+  'supplier fulfillment retains the storefront owner and is idempotent per order item');
+select ok(position('customer_order.customer_id=auth.uid()' in lower(pg_get_functiondef('public.get_my_local_supplier_order_tracking(uuid)'::regprocedure)))>0
+  and position('supplier_cost' in lower(pg_get_function_result('public.get_my_local_supplier_order_tracking(uuid)'::regprocedure)))=0,
+  'local carrier tracking is customer-scoped and omits supplier costs');
+select ok((select prosecdef and proconfig @> array['search_path=""']
+    from pg_proc where oid='public.get_my_local_supplier_order_tracking(uuid)'::regprocedure)
+  and has_function_privilege('authenticated','public.get_my_local_supplier_order_tracking(uuid)','execute')
+  and not has_function_privilege('anon','public.get_my_local_supplier_order_tracking(uuid)','execute'),
+  'local carrier tracking uses a restricted security-definer RPC');
+select ok((select relrowsecurity from pg_class where oid='public.local_dropship_orders'::regclass)
+  and (select relrowsecurity from pg_class where oid='public.local_dropship_order_items'::regclass)
+  and not exists(select 1 from pg_policies where schemaname='public'
+    and tablename in ('local_dropship_orders','local_dropship_order_items')
+    and ('anon'::name=any(roles) or 'public'::name=any(roles)))
+  and exists(select 1 from pg_policies where schemaname='public' and tablename='local_dropship_orders'
+    and policyname='local_dropship_orders_admin_read')
+  and exists(select 1 from pg_policies where schemaname='public' and tablename='local_dropship_order_items'
+    and policyname='local_dropship_order_items_vendor_read'),
+  'supplier costs and external orders are protected by admin and owning-merchant RLS');
+select ok((select relrowsecurity from pg_class where oid='public.local_dropship_platform_store_products'::regclass)
+  and has_table_privilege('authenticated','public.local_dropship_platform_store_products','select')
+  and not has_table_privilege('anon','public.local_dropship_platform_store_products','select')
+  and exists(select 1 from pg_policies where schemaname='public'
+    and tablename='local_dropship_platform_store_products'
+    and policyname='local_dropship_platform_store_products_admin_read'
+    and cmd='SELECT' and 'authenticated'=any(roles)
+    and qual ilike '%has_staff_permission%'),
+  'platform supplier mappings are readable by catalog admins and hidden from anonymous customers');
+select ok(to_regprocedure('public.ensure_local_category_store(uuid)') is not null
+  and pg_get_function_result('public.ensure_local_category_store(uuid)'::regprocedure)='uuid'
+  and position('category_id' in lower(pg_get_functiondef('public.ensure_local_category_store(uuid)'::regprocedure)))>0
+  and position('store_slug=''local-products''' in lower(pg_get_functiondef('public.ensure_local_category_store(uuid)'::regprocedure)))=0,
+  'local category assignment resolves to its category storefront while preserving the RPC UUID result');
+select ok(position('insert into public.local_category_stores' in lower(pg_get_functiondef('public.ensure_local_category_store(uuid)'::regprocedure)))>0,
+  'assigning a category creates or reactivates its Local Products storefront');
+select ok(pg_get_function_result('public.set_local_dropship_product_category(uuid,uuid)'::regprocedure)='uuid'
+  and position('ensure_local_category_store' in lower(pg_get_functiondef('public.set_local_dropship_product_category(uuid,uuid)'::regprocedure)))>0,
+  'the existing supplier category RPC retains its signature and uses the category-store helper');
+select ok(has_function_privilege('authenticated','public.set_local_dropship_product_category(uuid,uuid)','execute')
+  and not has_function_privilege('anon','public.set_local_dropship_product_category(uuid,uuid)','execute'),
+  'supplier category assignment remains authenticated-only');
 
 select * from finish();
 rollback;

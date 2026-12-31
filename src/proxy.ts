@@ -25,6 +25,7 @@ export async function proxy(request: NextRequest) {
     cookieOptions: process.env.NODE_ENV === "production"
       ? { sameSite: "lax", secure: true }
       : { name: "matjark-control-auth" },
+    auth: { flowType: "pkce", autoRefreshToken: false, detectSessionInUrl: false, persistSession: true },
     ...(fetchTracker ? { global: { fetch: fetchTracker.fetch } } : {}),
     cookies: {
       getAll: () => {

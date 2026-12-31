@@ -12,7 +12,12 @@ function decodeCiphertext(value: unknown) {
 
 export async function readProductTranslationConfig(): Promise<ProductTranslationConfig> {
   const envKey = process.env.DEEPL_AUTH_KEY?.trim() ?? "";
-  const envEndpoint = process.env.DEEPL_API_URL?.trim() || "https://api.deepl.com/v2/translate";
+  const configuredEnvEndpoint = process.env.DEEPL_API_URL?.trim();
+  const freeAccount = envKey.toLowerCase().endsWith(":fx");
+  const envEndpoint = freeAccount
+    && (!configuredEnvEndpoint || configuredEnvEndpoint === "https://api.deepl.com/v2/translate")
+    ? "https://api-free.deepl.com/v2/translate"
+    : configuredEnvEndpoint || "https://api.deepl.com/v2/translate";
   const admin = createAdminClient();
   if (!admin) return { key: envKey, endpoint: envEndpoint };
   const { data, error } = await admin.from("global_translation_settings").select("ciphertext,endpoint").eq("id", "product_localization").maybeSingle();

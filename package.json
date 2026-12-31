@@ -3,14 +3,15 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev --port 3001",
     "build": "next build",
-    "start": "next start",
+    "start": "next start --port 3001",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test:dropshipping": "tsx --test tests/dropshipping-pricing.test.ts tests/dropshipping-cj-auth.test.ts tests/dropshipping-cj-client.test.ts tests/dropshipping-cj-normalize.test.ts tests/dropshipping-cj-shipping-proof.test.ts",
     "test:local-dropshipping": "tsx --test tests/local-supplier-safka.test.ts",
     "test:aliexpress": "tsx --test tests/aliexpress-integration.test.ts",
+    "test:translation": "tsx --test tests/product-translation.test.ts",
     "test:auth-routing": "tsx --test tests/app-auth-routing.test.ts",
     "test:database": "supabase test db"
   },

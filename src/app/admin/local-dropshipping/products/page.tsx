@@ -2,6 +2,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { requireAdminPermission } from "@/lib/auth";
 import { safeLocalSupplierImageUrl } from "@/lib/integrations/local-suppliers/media";
+import { isLocalSupplierProductCustomerVisible } from "@/lib/integrations/local-suppliers/publication-visibility";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +37,7 @@ const statusLabels: Record<string, string> = {
 
 export default async function LocalDropshippingProductsPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const { db } = await requireAdminPermission("catalog.manage", "/admin/local-dropshipping/products");
+  const admin = createAdminClient();
   const params = await searchParams;
   const queryText = (params.q ?? "").trim().slice(0, 100);
   const requestedStatus = params.status ?? "all";
@@ -52,11 +55,18 @@ export default async function LocalDropshippingProductsPage({ searchParams }: { 
   const { data, error, count } = await query.range((page - 1) * pageSize, page * pageSize - 1);
   const rows = data ?? [];
   const productIds = rows.flatMap((row) => row.platform_product_id ? [row.platform_product_id] : []);
-  const [{ data: platformProducts }, { data: categoryRows, error: categoryError }] = await Promise.all([
+  const providerIds = [...new Set(rows.map((row) => row.provider_id))];
+  const [{ data: platformProducts }, { data: categoryRows, error: categoryError }, { data: platformMappings, error: mappingError }, { data: supplierProviders, error: providerError }] = await Promise.all([
     productIds.length
-      ? db.from("products").select("id,slug,price,stock_quantity,is_available,local_store_id").in("id", productIds)
+      ? db.from("products").select("id,slug,price,stock_quantity,vendor_id,catalog_scope,admin_deleted_at,is_available,category_id,local_store_id").in("id", productIds)
       : Promise.resolve({ data: [] }),
     db.from("categories").select("id,name").eq("is_active", true),
+    rows.length && admin
+      ? admin.from("local_dropship_platform_store_products").select("source_product_id,product_id,source_status").in("source_product_id", rows.map((row) => row.id))
+      : Promise.resolve({ data: [], error: null }),
+    providerIds.length
+      ? db.from("local_dropship_providers").select("id,integration_status").in("id", providerIds)
+      : Promise.resolve({ data: [], error: null }),
   ]);
   const storeIds = [...new Set((platformProducts ?? []).flatMap((product) => product.local_store_id ? [product.local_store_id] : []))];
   const { data: storeRows } = storeIds.length
@@ -64,6 +74,9 @@ export default async function LocalDropshippingProductsPage({ searchParams }: { 
     : { data: [] };
   const productById = new Map((platformProducts ?? []).map((product) => [product.id, product]));
   const storeById = new Map((storeRows ?? []).map((store) => [store.id, store]));
+  const mappingBySourceId = new Map((platformMappings ?? []).map((mapping) => [mapping.source_product_id, mapping]));
+  const providerById = new Map((supplierProviders ?? []).map((provider) => [provider.id, provider]));
+  const activeCategoryIds = new Set((categoryRows ?? []).map((category) => category.id));
   const categoryById = new Map((categoryRows ?? []).map((category) => [category.id, localized(category.name)]));
   const total = count ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -87,7 +100,7 @@ export default async function LocalDropshippingProductsPage({ searchParams }: { 
     </header>
 
     {error ? <p role="alert" className="rounded-xl bg-orange-50 p-4 text-sm">تعذر تحميل المنتجات المحلية. تحقق من تطبيق ترحيلات 0140–0142.</p> : null}
-    {categoryError ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-xs">تعذر تحميل أسماء التصنيفات.</p> : null}
+    {categoryError || mappingError || providerError ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-xs">تعذر تحميل أسماء التصنيفات أو التحقق من ظهور المنتج وحالة منصة المورد.</p> : null}
 
     <form method="get" className="grid gap-2 sm:grid-cols-[minmax(12rem,1fr)_12rem_auto]">
       <label className="grid gap-1 text-xs font-bold">اسم المنتج<input name="q" defaultValue={queryText} maxLength={100} className="min-h-10 rounded-lg border border-[var(--line)] bg-white px-3"/></label>
@@ -103,13 +116,17 @@ export default async function LocalDropshippingProductsPage({ searchParams }: { 
       <div className="grid gap-2">{rows.map((row) => {
         const platformProduct = row.platform_product_id ? productById.get(row.platform_product_id) : null;
         const store = platformProduct?.local_store_id ? storeById.get(platformProduct.local_store_id) : null;
-        const customerPublished = row.source_status === "published"
-          && row.provider_available
-          && platformProduct?.is_available === true
-          && store?.status === "active"
-          && categoryRows?.some((category) => category.id === store.category_id);
+        const customerPublished = isLocalSupplierProductCustomerVisible({
+          source: row,
+          product: platformProduct ?? null,
+          store: store ?? null,
+          mapping: mappingBySourceId.get(row.id) ?? null,
+          providerIntegrationStatus: providerById.get(row.provider_id)?.integration_status ?? "",
+          activeCategoryIds,
+        });
+        const visibilityCheckUnavailable = !admin || Boolean(mappingError);
         const statusLabel = row.source_status === "published"
-          ? customerPublished ? "منشور للعملاء" : !row.provider_available ? "غير متاح لدى المورد" : "اعتماد محفوظ · غير ظاهر للعملاء"
+          ? customerPublished ? "ظاهر في كتالوج المنتجات" : !row.provider_available ? "غير متاح لدى المورد" : visibilityCheckUnavailable ? "تعذر التحقق من الظهور" : "اعتماد محفوظ · غير ظاهر في المتجر"
           : statusLabels[row.source_status] ?? row.source_status;
         const imageValues = Array.isArray(row.images) ? row.images.filter((value): value is string => typeof value === "string") : [];
         const image = imageValues.map(safeLocalSupplierImageUrl).find((value): value is string => Boolean(value)) ?? null;
@@ -119,7 +136,7 @@ export default async function LocalDropshippingProductsPage({ searchParams }: { 
             <div className="flex flex-wrap items-center gap-2"><h2 className="font-black">{localized(row.name)}</h2><span className="rounded-md bg-[var(--surface)] px-2 py-1 text-[10px] font-bold">{statusLabel}</span></div>
             <p className="mt-1 truncate text-[10px] text-[var(--muted)]">{row.provider_id} · معرف المصدر <span dir="ltr">{row.external_product_id}</span></p>
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px]"><span>التصنيف: <b>{row.category_id ? categoryById.get(row.category_id) ?? "—" : row.category_name ?? "غير معيّن"}</b></span><span>الكمية: <b>{row.manual_stock_quantity ?? "غير معلنة"}</b></span><span>تكلفة المورد: <b>{row.supplier_cost_egp === null ? "—" : `${Number(row.supplier_cost_egp).toLocaleString("ar-EG")} ج.م`}</b></span>{platformProduct ? <span>سعر المتجر: <b>{Number(platformProduct.price).toLocaleString("ar-EG")} ج.م</b></span> : null}</div>
-            <p className="mt-1 text-[10px] text-[var(--muted)]">{store ? `المتجر: ${localized(store.name)} · ${categoryById.get(store.category_id) ?? "تصنيف"}` : row.source_status === "published" ? "متجر التصنيف غير مرتبط — أعد حفظ النشر." : "ينشأ متجر التصنيف عند النشر."} · {customerPublished ? "ظاهر في كتالوج العملاء" : "غير ظاهر للعملاء"}</p>
+            <p className="mt-1 text-[10px] text-[var(--muted)]">{store ? `المتجر: ${localized(store.name)} · قسم ${platformProduct?.category_id ? categoryById.get(platformProduct.category_id) ?? "—" : "—"}` : row.source_status === "published" ? "المتجر المركزي غير مرتبط — أعد حفظ النشر." : "ينشر المنتج داخل متجر المنتجات المحلية."} · {customerPublished ? "ظاهر في /products" : "غير ظاهر في /products"}</p>
           </div>
           <Link href={`/admin/local-dropshipping/products/${row.id}`} className="inline-flex min-h-10 items-center justify-center rounded-lg border border-[var(--line)] px-4 text-xs font-bold">تفاصيل وتعديل</Link>
         </article>;

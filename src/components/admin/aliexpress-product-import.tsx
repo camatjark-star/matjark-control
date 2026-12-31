@@ -27,6 +27,7 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
   const [specifications, setSpecifications] = useState<LocalizedSpecification[]>([]);
   const [translationStatus, setTranslationStatus] = useState<"needs_review" | "complete">("needs_review");
   const [translationProvider, setTranslationProvider] = useState("");
+  const [detectedLanguages, setDetectedLanguages] = useState<string[]>([]);
   const [fxRate, setFxRate] = useState("");
   const [supplierCurrency, setSupplierCurrency] = useState("");
   const [margin, setMargin] = useState("25");
@@ -88,6 +89,7 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
       setSpecifications(result.product.specifications.map(specification => ({ source_name: specification.name, source_value: specification.value, name_ar: specification.name, value_ar: specification.value })));
       setTranslationStatus("needs_review");
       setTranslationProvider("");
+      setDetectedLanguages([]);
       const translated = await translateAliExpressProductContent(result.product);
       if (translated.ok && translated.translation) {
         setNameAr(translated.translation.title);
@@ -98,8 +100,16 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
           nameAr: variant.name,
         })));
         setSpecifications(translated.translation.specifications);
-        setTranslationStatus("complete");
-        setTranslationProvider("DeepL");
+        const complete = Boolean(
+          translated.translation.title
+          && hasArabicText(translated.translation.title)
+          && (!result.product.description || (translated.translation.description && hasArabicText(translated.translation.description)))
+          && translated.translation.variants.every(variant => hasArabicText(variant.name))
+          && translated.translation.specifications.every(specification => hasArabicText(specification.name_ar) && hasArabicText(specification.value_ar))
+        );
+        setTranslationStatus(complete ? "complete" : "needs_review");
+        setTranslationProvider(complete ? "DeepL" : "");
+        setDetectedLanguages(translated.translation.detectedLanguages);
         setMessage(translated.message);
       } else {
         setMessage(translated.message);
@@ -142,7 +152,7 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
     data.set("translation_status", translationComplete ? "complete" : "needs_review");
     data.set("localized_payload_json", JSON.stringify({
       provider: translationProvider,
-      source_language: "auto",
+      source_language: detectedLanguages.length ? detectedLanguages : "auto",
       specifications,
       translated_at: translationStatus === "complete" ? new Date().toISOString() : null,
     }));

@@ -18,7 +18,7 @@ const adminItems: { label: string; href: string; Icon: LucideIcon; permission?: 
   { label: "الدروب شيبنج العالمي", href: "/admin/dropshipping", Icon: Package, permission: "catalog.manage" },
   { label: "الدروبشيبنج المحلي", href: "/admin/local-dropshipping", Icon: Package, permission: "catalog.manage" },
   { label: "المنتجات المحلية", href: "/admin/local-dropshipping/products", Icon: Package, permission: "catalog.manage" },
-  { label: "تكاملات الموردين", href: "/admin/integrations", Icon: Shield, permission: "system.manage" },
+  { label: "منصات الموردين", href: "/admin/integrations", Icon: Shield, permission: "system.manage" },
   { label: "استيراد وتصدير المنتجات", href: "/admin/products/import-export", Icon: FileSpreadsheet, permission: "catalog.manage" },
   { label: "سوق المستعمل", href: "/admin/used-market", Icon: Tag, permission: "used_listings.manage" },
   { label: "الأقسام", href: "/admin/categories", Icon: ListTree, permission: "catalog.manage" },

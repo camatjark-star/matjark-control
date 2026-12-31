@@ -10,6 +10,7 @@ import { encryptProviderSecret } from "@/lib/dropshipping/secret-vault";
 import { createSafkaClient, normalizeSafkaProduct, SafkaApiError, validateSafkaApiKeyInput } from "@/lib/integrations/local-suppliers/safka";
 import { readSafkaApiKey } from "@/lib/integrations/local-suppliers/credentials";
 import { parsePendingLocalSupplierCredential } from "@/lib/integrations/local-suppliers/adapter";
+import { isLocalSupplierVariantAvailable, resolveLocalSupplierVariantCost } from "@/lib/integrations/local-suppliers/publication";
 import { hydrateSafkaProducts, matchLocalCategoryId, mergeReviewedVariantCosts, providerProductUpsertRow, resolveLocalCategoryId } from "@/lib/integrations/local-suppliers/catalog";
 
 function field(form: FormData, name: string, max = 500) {
@@ -40,8 +41,9 @@ function localPublicationFailureResult(error: { code: string; message: string } 
   if (error.code === "PGRST202" || error.code === "42883") return { result: "publish-migration-missing", constraint: null };
   if (error.code === "42501") return { result: "publish-permission-denied", constraint: null };
   if (error.code !== "23514") return { result: "publish-rpc-failed", constraint: null };
-  if (error.message.includes("verified cost, stock, and availability")) return { result: "product-needs-cost-or-availability", constraint: null };
-  if (error.message.includes("active main category")) return { result: "publish-category-invalid", constraint: null };
+  if (error.message.toLowerCase().includes("verified cost, stock, and availability")) return { result: "product-needs-cost-or-availability", constraint: null };
+  if (error.message.toLowerCase().includes("verified positive supplier cost")) return { result: "product-needs-cost-or-availability", constraint: null };
+  if (error.message.toLowerCase().includes("active main category")) return { result: "publish-category-invalid", constraint: null };
   if (error.message.includes("active category store")) return { result: "publish-category-store-invalid", constraint: null };
   if (
     error.message.includes("A product must belong to a store category")
@@ -50,7 +52,10 @@ function localPublicationFailureResult(error: { code: string; message: string } 
   ) {
     return { result: "publish-legacy-category-guard", constraint: null };
   }
-  const constraint = error.message.match(/constraint "([a-z0-9_]+)"/i)?.[1] ?? null;
+  const constraint = error.message.match(/constraint\s+["']?([a-z0-9_]+)/i)?.[1] ?? null;
+  if (/local_dropship_platform_store_variants.*sale_price_snapshot/i.test(error.message)) {
+    return { result: "publish-variant-price-invalid", constraint };
+  }
   return {
     result: constraint === "products_catalog_scope_owner_check" ? "publish-products-scope-migration" : "publish-database-check-failed",
     constraint,
@@ -66,6 +71,13 @@ function localCategoryAssignmentFailureResult(error: { code: string } | null) {
 
 function adminUnavailableRedirect(code: string): never {
   redirect(`/admin/local-dropshipping?result=${encodeURIComponent(code)}`);
+}
+
+function connectionResultRedirect(form: FormData, code: string): never {
+  if (field(form, "return_to", 20) === "integrations") {
+    redirect(`/admin/integrations?local_result=${encodeURIComponent(code)}`);
+  }
+  adminUnavailableRedirect(code);
 }
 
 function localProductResultRedirect(form: FormData, productId: string, code: string, constraint?: string | null): never {
@@ -136,14 +148,15 @@ async function syncSafkaShippingRates(admin: NonNullable<ReturnType<typeof creat
   return normalized.length;
 }
 
-export async function startSafkaConnection() {
-  const { user } = await requireAdminPermission("catalog.manage", "/admin/local-dropshipping");
+export async function startSafkaConnection(form: FormData) {
+  const returnToIntegrations = field(form, "return_to", 20) === "integrations";
+  const { user } = await requireAdminPermission("system.manage", returnToIntegrations ? "/admin/integrations" : "/admin/local-dropshipping");
   const admin = createAdminClient();
-  if (!admin) adminUnavailableRedirect("service-unavailable");
+  if (!admin) connectionResultRedirect(form, "service-unavailable");
   const webhookToken = randomBytes(32).toString("base64url");
   const tokenHash = createHash("sha256").update(webhookToken).digest("hex");
   const { error } = await admin.from("local_dropship_webhook_tokens").upsert({ provider_id: "safka", token_hash: tokenHash, updated_by: user.id, updated_at: new Date().toISOString() }, { onConflict: "provider_id" });
-  if (error) adminUnavailableRedirect("webhook-setup-failed");
+  if (error) connectionResultRedirect(form, "webhook-setup-failed");
   const callback = new URL("/api/integrations/safka/callback", appOrigins.control);
   callback.searchParams.set("token", webhookToken);
   const products = new URL("/api/integrations/safka/products", appOrigins.control);
@@ -152,7 +165,7 @@ export async function startSafkaConnection() {
   orders.searchParams.set("token", webhookToken);
   const connect = new URL("https://aff.safka-eg.com/intergations/apiSafkaKeys/connect");
   connect.searchParams.set("name", "Matjark Control");
-  connect.searchParams.set("redirectUrl", `${appOrigins.control}/admin/local-dropshipping?result=safka-connected`);
+  connect.searchParams.set("redirectUrl", `${appOrigins.control}${returnToIntegrations ? "/admin/integrations?local_result=safka-connected" : "/admin/local-dropshipping?result=safka-connected"}`);
   connect.searchParams.set("productHook", products.toString());
   connect.searchParams.set("orderHook", orders.toString());
   connect.searchParams.set("callbackAPI", callback.toString());
@@ -160,17 +173,17 @@ export async function startSafkaConnection() {
 }
 
 export async function saveSafkaApiKey(form: FormData) {
-  const { user } = await requireAdminPermission("catalog.manage", "/admin/local-dropshipping");
+  const { user } = await requireAdminPermission("system.manage", field(form, "return_to", 20) === "integrations" ? "/admin/integrations" : "/admin/local-dropshipping");
   const secret = validateSafkaApiKeyInput(form.get("api_key"));
-  if (!secret) adminUnavailableRedirect("credential-invalid");
+  if (!secret) connectionResultRedirect(form, "credential-invalid");
   const admin = createAdminClient();
-  if (!admin) adminUnavailableRedirect("service-unavailable");
+  if (!admin) connectionResultRedirect(form, "service-unavailable");
   let encrypted: Buffer;
   try {
     encrypted = encryptProviderSecret(secret) ?? Buffer.alloc(0);
     if (encrypted.length === 0) throw new Error("empty");
   } catch {
-    adminUnavailableRedirect("encryption-unavailable");
+    connectionResultRedirect(form, "encryption-unavailable");
   }
   const { error } = await admin.from("local_dropship_credentials").upsert({
     provider_id: "safka",
@@ -178,24 +191,25 @@ export async function saveSafkaApiKey(form: FormData) {
     updated_by: user.id,
     updated_at: new Date().toISOString(),
   }, { onConflict: "provider_id" });
-  if (error) adminUnavailableRedirect("credential-save-failed");
+  if (error) connectionResultRedirect(form, "credential-save-failed");
   await admin.from("local_dropship_providers").update({ integration_status: "needs_configuration", public_status_message: "حُفظ مفتاح API مشفر؛ لم يُختبر الاتصال بعد.", last_error_code: null, updated_at: new Date().toISOString() }).eq("id", "safka");
   revalidatePath("/admin/local-dropshipping");
-  adminUnavailableRedirect("credential-saved");
+  revalidatePath("/admin/integrations");
+  connectionResultRedirect(form, "credential-saved");
 }
 
 export async function savePendingLocalSupplierCredential(form: FormData) {
-  const { user } = await requireAdminPermission("catalog.manage", "/admin/local-dropshipping");
+  const { user } = await requireAdminPermission("system.manage", field(form, "return_to", 20) === "integrations" ? "/admin/integrations" : "/admin/local-dropshipping");
   const credential = parsePendingLocalSupplierCredential(form.get("provider_id"), form.get("api_key"));
-  if (!credential) adminUnavailableRedirect("provider-credential-invalid");
+  if (!credential) connectionResultRedirect(form, "provider-credential-invalid");
   const admin = createAdminClient();
-  if (!admin) adminUnavailableRedirect("service-unavailable");
+  if (!admin) connectionResultRedirect(form, "service-unavailable");
   let encrypted: Buffer;
   try {
     encrypted = encryptProviderSecret(credential.credential) ?? Buffer.alloc(0);
     if (encrypted.length === 0) throw new Error("empty");
   } catch {
-    adminUnavailableRedirect("encryption-unavailable");
+    connectionResultRedirect(form, "encryption-unavailable");
   }
   const { error: credentialError } = await admin.from("local_dropship_credentials").upsert({
     provider_id: credential.providerId,
@@ -203,22 +217,23 @@ export async function savePendingLocalSupplierCredential(form: FormData) {
     updated_by: user.id,
     updated_at: new Date().toISOString(),
   }, { onConflict: "provider_id" });
-  if (credentialError) adminUnavailableRedirect("provider-credential-save-failed");
+  if (credentialError) connectionResultRedirect(form, "provider-credential-save-failed");
   const { error: providerError } = await admin.from("local_dropship_providers").update({
     integration_status: "access_required",
     public_status_message: "حُفظت بيانات الربط مشفرة. اختبار الاتصال والمزامنة متوقفان حتى اعتماد API رسمي.",
     last_error_code: null,
     updated_at: new Date().toISOString(),
   }).eq("id", credential.providerId);
-  if (providerError) adminUnavailableRedirect("provider-status-save-failed");
+  if (providerError) connectionResultRedirect(form, "provider-status-save-failed");
   revalidatePath("/admin/local-dropshipping");
-  adminUnavailableRedirect("provider-credential-saved");
+  revalidatePath("/admin/integrations");
+  connectionResultRedirect(form, "provider-credential-saved");
 }
 
-export async function testSafkaConnection() {
-  const { user } = await requireAdminPermission("catalog.manage", "/admin/local-dropshipping");
+export async function testSafkaConnection(form: FormData) {
+  const { user } = await requireAdminPermission("system.manage", field(form, "return_to", 20) === "integrations" ? "/admin/integrations" : "/admin/local-dropshipping");
   const admin = createAdminClient();
-  if (!admin) adminUnavailableRedirect("service-unavailable");
+  if (!admin) connectionResultRedirect(form, "service-unavailable");
   const startedAt = performance.now();
   let status: "completed" | "failed" = "failed";
   let errorCode: string | null = null;
@@ -240,7 +255,8 @@ export async function testSafkaConnection() {
     safe_error_code: errorCode, metadata: { listed_product_count: status === "completed" ? productCount : null }, requested_by: user.id, completed_at: new Date().toISOString(),
   });
   revalidatePath("/admin/local-dropshipping");
-  adminUnavailableRedirect(status === "completed" ? "connection-ok" : "connection-failed");
+  revalidatePath("/admin/integrations");
+  connectionResultRedirect(form, status === "completed" ? "connection-ok" : "connection-failed");
 }
 
 export async function syncSafkaProducts() {
@@ -294,7 +310,12 @@ export async function syncSafkaProducts() {
         });
         if (categoryError || !assignedStoreId) {
           const result = localCategoryAssignmentFailureResult(categoryError);
-          console.error("Local supplier sync category assignment failed", { productId: savedProduct.id, code: categoryError?.code ?? "empty_result", result });
+          console.error("Local supplier sync category assignment failed", {
+            productId: savedProduct.id,
+            code: categoryError?.code ?? "empty_result",
+            databaseMessage: categoryError?.message.replace(/\s+/g, " ").slice(0, 240) ?? null,
+            result,
+          });
           throw new Error(result);
         }
       }
@@ -325,6 +346,7 @@ export async function syncSafkaProducts() {
     metadata: { provider: "safka", detail_unavailable_count: detailUnavailableCount }, requested_by: user.id, completed_at: new Date().toISOString(),
   });
   revalidatePath("/admin/local-dropshipping");
+  revalidatePath("/admin/integrations");
   revalidatePath("/merchant/supplier-products");
   adminUnavailableRedirect(errorCode || shippingErrorCode ? "sync-failed" : detailUnavailableCount ? "sync-partial" : `sync-ok-${imported}-${updated}`);
 }
@@ -392,7 +414,12 @@ export async function importSafkaProducts(form: FormData) {
       });
       if (categoryError || !assignedStoreId) {
         const result = localCategoryAssignmentFailureResult(categoryError);
-        console.error("Local supplier import category assignment failed", { productId: savedProduct.id, code: categoryError?.code ?? "empty_result", result });
+        console.error("Local supplier import category assignment failed", {
+          productId: savedProduct.id,
+          code: categoryError?.code ?? "empty_result",
+          databaseMessage: categoryError?.message.replace(/\s+/g, " ").slice(0, 240) ?? null,
+          result,
+        });
         throw new Error(result);
       }
       if (current) updated += 1;
@@ -420,12 +447,12 @@ export async function importSafkaProducts(form: FormData) {
 }
 
 export async function saveSafkaCodPolicy(form: FormData) {
-  const { user } = await requireAdminPermission("system.manage", "/admin/local-dropshipping");
+  const { user } = await requireAdminPermission("system.manage", field(form, "return_to", 20) === "integrations" ? "/admin/integrations" : "/admin/local-dropshipping");
   const enabled = form.get("customer_cod_supported") === "on";
   const terms = field(form, "customer_cod_terms", 1000);
-  if (enabled && terms.length < 12) adminUnavailableRedirect("cod-terms-required");
+  if (enabled && terms.length < 12) connectionResultRedirect(form, "cod-terms-required");
   const admin = createAdminClient();
-  if (!admin) adminUnavailableRedirect("service-unavailable");
+  if (!admin) connectionResultRedirect(form, "service-unavailable");
   const { error } = await admin.from("local_dropship_providers").update({
     customer_cod_supported: enabled,
     customer_cod_terms: enabled ? terms : "",
@@ -433,10 +460,11 @@ export async function saveSafkaCodPolicy(form: FormData) {
     customer_cod_verified_at: enabled ? new Date().toISOString() : null,
     updated_at: new Date().toISOString(),
   }).eq("id", "safka");
-  if (error) adminUnavailableRedirect("cod-policy-save-failed");
+  if (error) connectionResultRedirect(form, "cod-policy-save-failed");
   revalidatePath("/admin/local-dropshipping");
+  revalidatePath("/admin/integrations");
   revalidatePath("/merchant/supplier-products");
-  adminUnavailableRedirect(enabled ? "cod-enabled" : "cod-disabled");
+  connectionResultRedirect(form, enabled ? "cod-enabled" : "cod-disabled");
 }
 
 export async function syncSafkaShippingPrices() {
@@ -492,14 +520,19 @@ export async function reviewLocalSupplierProduct(form: FormData) {
   } catch {
     localProductResultRedirect(form, id, "product-input-invalid");
   }
+  const { data: current, error: readError } = await admin.from("local_dropship_products").select("provider_id,name,description,images,category_name,category_id,source_status,provider_available,manual_stock_quantity,variants,source_payload,platform_product_id").eq("id", id).maybeSingle();
+  if (readError || !current) localProductResultRedirect(form, id, "product-not-found");
   const shippingExternalId = field(form, "pricing_shipping_id", 180);
   if (shippingExternalId) {
     const { data: shippingRate, error: shippingReadError } = await admin.from("local_dropship_shipping_prices")
-      .select("price").eq("provider_id", "safka").eq("external_id", shippingExternalId).eq("is_active", true).maybeSingle();
+      .select("price").eq("provider_id", current.provider_id).eq("external_id", shippingExternalId).eq("is_active", true).maybeSingle();
     if (shippingReadError || !shippingRate || Math.abs(Number(shippingRate.price) - shippingCost) > 0.01) localProductResultRedirect(form, id, "product-input-invalid");
   }
-  const { data: current, error: readError } = await admin.from("local_dropship_products").select("name,description,images,category_name,category_id,source_status,provider_available,manual_stock_quantity,variants,source_payload,platform_product_id").eq("id", id).maybeSingle();
-  if (readError || !current) localProductResultRedirect(form, id, "product-not-found");
+  if (status === "published") {
+    const { data: provider, error: providerError } = await admin.from("local_dropship_providers")
+      .select("integration_status").eq("id", current.provider_id).maybeSingle();
+    if (providerError || provider?.integration_status !== "connected") localProductResultRedirect(form, id, "provider-not-connected");
+  }
   const requestedCategoryId = /^[0-9a-f-]{36}$/i.test(categoryId) ? categoryId : null;
   if (categoryId && !requestedCategoryId) localProductResultRedirect(form, id, "product-input-invalid");
   const { data: activeCategories, error: activeCategoriesError } = await db.from("categories")
@@ -538,21 +571,23 @@ export async function reviewLocalSupplierProduct(form: FormData) {
     variants = variants.map((variant) => {
       const externalId = typeof variant._id === "string" ? variant._id : "";
       const submitted = externalId ? field(form, `variant_cost_${externalId}`, 32) : "";
-      const variantCost = submitted ? safeNumber(submitted, "variant_cost") : safeNumber(String(variant.supplier_cost_egp ?? ""), "variant_cost", true) ?? supplierCost;
+      const variantCostCandidate = submitted ? safeNumber(submitted, "variant_cost") : safeNumber(String(variant.supplier_cost_egp ?? ""), "variant_cost", true);
       const rawVariantStock = externalId ? field(form, `variant_stock_${externalId}`, 16) : "";
       const variantStock = rawVariantStock ? Number(rawVariantStock) : (typeof variant.stock_quantity === "number" ? variant.stock_quantity : null);
       if (variantStock !== null && (!Number.isInteger(variantStock) || variantStock < 0 || variantStock > 1_000_000)) throw new Error("variant_stock_invalid");
+      const variantAvailable = isLocalSupplierVariantAvailable(variant.is_available === true, variantStock, stock);
+      const variantCost = resolveLocalSupplierVariantCost(variantCostCandidate, variantAvailable, supplierCost);
       return { ...variant, supplier_cost_egp: variantCost, stock_quantity: variantStock };
     });
   } catch {
     localProductResultRedirect(form, id, "product-input-invalid");
   }
-  if (status === "published" && variants.some((variant) => variant.is_available === true && (typeof variant._id !== "string" || typeof variant.supplier_cost_egp !== "number" || variant.supplier_cost_egp <= 0))) localProductResultRedirect(form, id, "product-needs-cost-or-availability");
+  if (status === "published" && variants.some((variant) => variant.is_available === true && (typeof variant.stock_quantity !== "number" || variant.stock_quantity > 0) && (typeof variant._id !== "string" || typeof variant.supplier_cost_egp !== "number" || variant.supplier_cost_egp <= 0))) localProductResultRedirect(form, id, "product-needs-cost-or-availability");
   const currentSourcePayload = current.source_payload && typeof current.source_payload === "object" && !Array.isArray(current.source_payload)
     ? current.source_payload as Record<string, unknown>
     : {};
   const pricingReference = salePrice === null ? currentSourcePayload.pricing_reference : {
-    shipping_provider_id: "safka",
+    shipping_provider_id: current.provider_id,
     shipping_external_id: shippingExternalId || null,
     shipping_cost_egp: shippingCost,
     supplier_cost_egp: supplierCost,
@@ -581,7 +616,12 @@ export async function reviewLocalSupplierProduct(form: FormData) {
   });
   if (categoryError || !assignedStoreId) {
     const result = localCategoryAssignmentFailureResult(categoryError);
-    console.error("Local supplier category assignment failed", { productId: id, code: categoryError?.code ?? "empty_result", result });
+    console.error("Local supplier category assignment failed", {
+      productId: id,
+      code: categoryError?.code ?? "empty_result",
+      databaseMessage: categoryError?.message.replace(/\s+/g, " ").slice(0, 240) ?? null,
+      result,
+    });
     localProductResultRedirect(form, id, result);
   }
   const { error } = await admin.from("local_dropship_products").update(productUpdate).eq("id", id);
@@ -603,6 +643,7 @@ export async function reviewLocalSupplierProduct(form: FormData) {
       console.error("Local supplier publication RPC failed", {
         productId: id,
         code: publishError?.code ?? "empty_result",
+        databaseMessage: publishError?.message.replace(/\s+/g, " ").slice(0, 240) ?? null,
         reason: failure.result,
         constraint: failure.constraint,
       });
@@ -610,9 +651,17 @@ export async function reviewLocalSupplierProduct(form: FormData) {
       if (!rolledBack) localProductResultRedirect(form, id, "publish-rollback-failed");
       localProductResultRedirect(form, id, failure.result, failure.constraint);
     }
+    const { error: restoreVisibilityError } = await admin.from("products")
+      .update({ admin_deleted_at: null })
+      .eq("id", platformProductId);
+    if (restoreVisibilityError) {
+      console.error("Local supplier product visibility restore failed", { productId: id, code: restoreVisibilityError.code });
+      const rolledBack = await returnFailedLocalPublicationToReview(admin, id);
+      localProductResultRedirect(form, id, rolledBack ? "publish-verification-failed" : "publish-rollback-failed");
+    }
     const [{ data: platformProduct, error: platformProductError }, { data: sourceLink, error: sourceLinkError }, { data: mapping, error: mappingError }] = await Promise.all([
       admin.from("products")
-        .select("id,vendor_id,catalog_scope,local_store_id,category_id,is_available")
+        .select("id,vendor_id,catalog_scope,local_store_id,category_id,is_available,admin_deleted_at")
         .eq("id", platformProductId)
         .maybeSingle(),
       admin.from("local_dropship_products")
@@ -625,7 +674,7 @@ export async function reviewLocalSupplierProduct(form: FormData) {
         .maybeSingle(),
     ]);
     const { data: localStore, error: localStoreError } = platformProduct?.local_store_id
-      ? await admin.from("local_category_stores").select("id,category_id,status").eq("id", platformProduct.local_store_id).maybeSingle()
+      ? await admin.from("local_category_stores").select("id,store_slug,category_id,status").eq("id", platformProduct.local_store_id).maybeSingle()
       : { data: null, error: null };
     if (platformProductError || sourceLinkError || mappingError || localStoreError) {
       console.error("Local supplier publication verification query failed", {
@@ -642,7 +691,9 @@ export async function reviewLocalSupplierProduct(form: FormData) {
       !platformProduct || !sourceLink || !mapping || !localStore
       || platformProduct.vendor_id !== null || platformProduct.catalog_scope !== "local"
       || platformProduct.category_id !== selectedCategoryId || localStore.category_id !== selectedCategoryId
+      || localStore.store_slug === "local-products"
       || localStore.status !== "active" || !platformProduct.is_available
+      || platformProduct.admin_deleted_at !== null
       || sourceLink.platform_product_id !== platformProductId || sourceLink.category_id !== selectedCategoryId
       || mapping.product_id !== platformProductId || mapping.source_status !== "active"
     ) {
@@ -701,11 +752,11 @@ export async function recordLocalSupplierSettlement(form: FormData) {
   if (!/^[0-9a-f-]{36}$/i.test(supplierOrderId) || !["supplier_payable","supplier_paid","cod_collected","refund","platform_commission"].includes(settlementType) || !amount || amount <= 0) adminUnavailableRedirect("settlement-invalid");
   const admin = createAdminClient();
   if (!admin) adminUnavailableRedirect("service-unavailable");
-  const { data: supplierOrder } = await admin.from("local_dropship_orders").select("vendor_id,status").eq("id", supplierOrderId).maybeSingle();
+  const { data: supplierOrder } = await admin.from("local_dropship_orders").select("vendor_id,local_store_id,status").eq("id", supplierOrderId).maybeSingle();
   if (!supplierOrder) adminUnavailableRedirect("supplier-order-not-found");
   const idempotency = `manual:${supplierOrderId}:${settlementType}:${amount}:${field(form, "reference", 100) || "none"}`;
   const { error } = await admin.from("local_dropship_settlements").insert({
-    supplier_order_id: supplierOrderId, vendor_id: supplierOrder.vendor_id, settlement_type: settlementType, amount,
+    supplier_order_id: supplierOrderId, vendor_id: supplierOrder.vendor_id, local_store_id: supplierOrder.local_store_id, settlement_type: settlementType, amount,
     currency: "EGP", reference: field(form, "reference", 100) || null, note: field(form, "note", 500),
     idempotency_key: idempotency, recorded_by: user.id,
   });

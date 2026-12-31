@@ -4,6 +4,52 @@ import { createSafkaClient, mergeSafkaProductDetails, normalizeSafkaProduct, Saf
 import { createLocalSupplierAdapter, LocalSupplierAccessRequired, parsePendingLocalSupplierCredential } from "../src/lib/integrations/local-suppliers/adapter";
 import { hydrateSafkaProducts, matchLocalCategoryId, mergeReviewedVariantCosts, providerProductUpsertRow, resolveLocalCategoryId } from "../src/lib/integrations/local-suppliers/catalog";
 import { safeLocalSupplierImageUrl } from "../src/lib/integrations/local-suppliers/media";
+import { isLocalSupplierVariantAvailable, resolveLocalSupplierVariantCost } from "../src/lib/integrations/local-suppliers/publication";
+import { isLocalSupplierProductCustomerVisible } from "../src/lib/integrations/local-suppliers/publication-visibility";
+
+test("customer visibility requires the same active publication links as the public catalog policy", () => {
+  const input = {
+    source: { id: "source-1", provider_id: "safka", source_status: "published", provider_available: true, platform_product_id: "product-1" },
+    product: { id: "product-1", vendor_id: null, catalog_scope: "local", local_store_id: "store-1", category_id: "category-1", admin_deleted_at: null, is_available: true },
+    store: { id: "store-1", store_slug: "local-electronics-a1b2c3d4e5f6", status: "active", category_id: "category-1" },
+    mapping: { source_product_id: "source-1", product_id: "product-1", source_status: "active" },
+    providerIntegrationStatus: "connected",
+    activeCategoryIds: new Set(["category-1"]),
+  };
+
+  assert.equal(isLocalSupplierProductCustomerVisible(input), true);
+  assert.equal(isLocalSupplierProductCustomerVisible({ ...input, product: { ...input.product!, admin_deleted_at: "2026-12-30T00:00:00.000Z" } }), false);
+  assert.equal(isLocalSupplierProductCustomerVisible({ ...input, mapping: { ...input.mapping, source_status: "paused" } }), false);
+  assert.equal(isLocalSupplierProductCustomerVisible({ ...input, activeCategoryIds: new Set() }), false);
+  assert.equal(isLocalSupplierProductCustomerVisible({
+    ...input,
+    source: { ...input.source, provider_id: "taager" },
+  }), true);
+  assert.equal(isLocalSupplierProductCustomerVisible({
+    ...input,
+    store: { ...input.store, category_id: "category-2" },
+  }), false);
+  assert.equal(isLocalSupplierProductCustomerVisible({
+    ...input,
+    product: { ...input.product!, category_id: null },
+  }), false);
+  assert.equal(isLocalSupplierProductCustomerVisible({ ...input, providerIntegrationStatus: "access_required" }), false);
+});
+
+test("variant availability requires positive option or product stock", () => {
+  assert.equal(isLocalSupplierVariantAvailable(true, 0, 10), false);
+  assert.equal(isLocalSupplierVariantAvailable(true, null, 10), true);
+  assert.equal(isLocalSupplierVariantAvailable(true, null, 0), false);
+});
+
+test("publishing an unavailable variant with no positive cost falls back to the product cost", () => {
+  assert.equal(resolveLocalSupplierVariantCost(0, false, 125), 125);
+  assert.equal(resolveLocalSupplierVariantCost(null, false, 125), 125);
+});
+
+test("an available variant with zero cost remains invalid for publish validation", () => {
+  assert.equal(resolveLocalSupplierVariantCost(0, true, 125), 0);
+});
 
 test("normalizes supplier cost from the Safka price and commission while keeping undeclared stock unknown", () => {
   const product = normalizeSafkaProduct({

@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { NextResponse } from "next/server";
 import { safeAuthDestination } from "../src/lib/auth-redirect";
 import { copyResponseCookies } from "../src/lib/supabase/response-cookies";
+import { classifyGoogleOAuthExchangeError, getGoogleOAuthFailureMessage, getGoogleOAuthProviderFailure, getSafeOAuthErrorDetails } from "../src/lib/oauth-callback";
 
 test("safeAuthDestination accepts only local paths", () => {
   assert.equal(safeAuthDestination("/admin/dropshipping", "/account"), "/admin/dropshipping");
   assert.equal(safeAuthDestination("//matjark.store/account", "/account"), "/account");
   assert.equal(safeAuthDestination("https://matjark.store/account", "/account"), "/account");
   assert.equal(safeAuthDestination("/\\evil.example", "/account"), "/account");
+  assert.equal(safeAuthDestination("/%252f%252fevil.example", "/account"), "/account");
 });
 
 test("control OAuth callback is exact and has no extra query", async () => {
@@ -19,7 +21,7 @@ test("control OAuth callback is exact and has no extra query", async () => {
   assert.equal(callback.hash, "");
   assert.equal(callback.origin, process.env.NODE_ENV === "production"
     ? "https://control.matjark.store"
-    : "http://localhost:3000");
+    : process.env.NEXT_PUBLIC_CONTROL_APP_URL || "http://localhost:3001");
   const adminCallback = new URL(getControlCallbackUrl("/admin/dropshipping"));
   assert.equal(adminCallback.searchParams.get("next"), "/admin/dropshipping");
 });
@@ -49,9 +51,10 @@ test("post-auth routing separates admin, merchant, customer and driver roles", a
   assert.equal(getPostAuthDestination("admin", "/admin/orders"), "/admin/orders");
   assert.equal(getPostAuthDestination("admin", "/account"), "/admin");
   assert.equal(getPostAuthDestination("vendor", "/admin"), "/merchant");
-  assert.match(getPostAuthDestination("customer", "/admin"), /\/store$/);
-  assert.equal(getPostAuthDestination("driver", "/admin"), "http://localhost:3002");
-  assert.match(getPostAuthDestination("guest", "/admin"), /\/store$/);
+  assert.equal(getPostAuthDestination("customer", "/admin"), "/login?auth=wrong_app&app=customer");
+  assert.equal(getPostAuthDestination("driver", "/admin"), "/login?auth=wrong_app&app=driver");
+  assert.equal(getPostAuthDestination("guest", "/admin"), "/login?auth=wrong_app&app=customer");
+  assert.equal(getPostAuthDestination("customer", "/account/update-password"), "/account/update-password");
 });
 
 test("auth cookies survive response recreation and redirects", () => {
@@ -69,3 +72,22 @@ test("auth cookies survive response recreation and redirects", () => {
   assert.equal(redirected.cookies.get("sb-session")?.httpOnly, true);
   assert.equal(redirected.cookies.get("sb-session")?.secure, true);
 });
+
+test("Google OAuth callback errors identify cancellation, missing code, PKCE, and invalid code", () => {
+  assert.equal(getGoogleOAuthProviderFailure(new URLSearchParams("error=access_denied")), "GOOGLE_OAUTH_ACCESS_DENIED");
+  assert.equal(getGoogleOAuthProviderFailure(new URLSearchParams("error_description=provider_failure")), "GOOGLE_OAUTH_PROVIDER_REJECTED");
+  assert.equal(getGoogleOAuthProviderFailure(new URLSearchParams("state=present")), "GOOGLE_OAUTH_CALLBACK_MISSING_CODE");
+  assert.equal(classifyGoogleOAuthExchangeError({ code: "bad_code_verifier", message: "not logged" }), "GOOGLE_OAUTH_PKCE_VERIFIER_MISSING");
+  assert.equal(classifyGoogleOAuthExchangeError({ code: "invalid_grant", message: "not logged" }), "GOOGLE_OAUTH_CODE_EXCHANGE_FAILED");
+});
+
+test("OAuth server diagnostics omit messages and expose only safe error metadata", () => {
+  assert.deepEqual(getSafeOAuthErrorDetails({
+    name: "AuthApiError",
+    code: "bad_code_verifier",
+    status: 400,
+    message: "secret text must not be logged",
+  }), { errorName: "AuthApiError", errorCode: "bad_code_verifier", status: 400 });
+  assert.match(getGoogleOAuthFailureMessage("GOOGLE_OAUTH_SESSION_PERSISTENCE_FAILED"), /تعذر حفظ جلسة الدخول/);
+});
+

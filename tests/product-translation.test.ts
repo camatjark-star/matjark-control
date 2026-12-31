@@ -64,3 +64,57 @@ test("translation endpoint configuration rejects non-DeepL or non-HTTPS destinat
     else process.env.DEEPL_API_URL = previousUrl;
   }
 });
+
+test("translation batches do not expose provider keys in request URLs or response payloads", async () => {
+  const seenUrls: string[] = [];
+  const key = "fixture-secret-key";
+  const fakeFetch: typeof fetch = async (input, init) => {
+    seenUrls.push(String(input));
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("authorization"), `DeepL-Auth-Key ${key}`);
+    assert.equal(String(input).includes(key), false);
+    assert.equal(String(init?.body).includes(key), false);
+    const request = JSON.parse(String(init?.body)) as { text: string[] };
+    return new Response(JSON.stringify({
+      translations: request.text.map(text => ({ text: `ترجمة آمنة: ${text}`, detected_source_language: "EN" })),
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const result = await translateProductContent(
+    { title: "Secure lamp", description: "", variants: [{ id: "v1", name: "Blue" }], specifications: [] },
+    fakeFetch,
+    async () => ({ key, endpoint: "https://api-free.deepl.com/v2/translate" }),
+  );
+  assert.equal(result.title, "ترجمة آمنة: Secure lamp");
+  assert.equal(seenUrls.length, 1);
+  assert.equal(seenUrls[0], "https://api-free.deepl.com/v2/translate");
+});
+
+test("translation provider 429 returns a stable rate-limit error", async () => {
+  await assert.rejects(
+    () => translateProductContent(
+      { title: "Lamp", description: "", variants: [], specifications: [] },
+      async () => new Response("{}", { status: 429, headers: { "content-type": "application/json" } }),
+      async () => ({ key: "fixture-key", endpoint: "https://api.deepl.com/v2/translate" }),
+    ),
+    (error: unknown) => error instanceof Error && error.message === "TRANSLATION_RATE_LIMITED",
+  );
+});
+
+test("translation provider malformed responses and count mismatches are rejected", async () => {
+  await assert.rejects(
+    () => translateProductContent(
+      { title: "Lamp", description: "Details", variants: [], specifications: [] },
+      async () => new Response("not-json", { status: 200, headers: { "content-type": "text/plain" } }),
+      async () => ({ key: "fixture-key", endpoint: "https://api.deepl.com/v2/translate" }),
+    ),
+    (error: unknown) => error instanceof Error && error.message === "TRANSLATION_REQUEST_FAILED",
+  );
+  await assert.rejects(
+    () => translateProductContent(
+      { title: "Lamp", description: "Details", variants: [], specifications: [] },
+      async () => new Response(JSON.stringify({ translations: [] }), { status: 200, headers: { "content-type": "application/json" } }),
+      async () => ({ key: "fixture-key", endpoint: "https://api.deepl.com/v2/translate" }),
+    ),
+    (error: unknown) => error instanceof Error && error.message === "TRANSLATION_RESPONSE_COUNT_MISMATCH",
+  );
+});

@@ -63,7 +63,7 @@ export default async function GlobalProductReviewPage({ params }: { params: Prom
     ? localized(product.global_return_policy as Record<string, string>) : "تُطبق سياسة المنتج المعروضة عند الطلب.";
   const salePrice = Number(product.discount_price && product.discount_price > 0 ? product.discount_price : product.price);
   const expectedProfit = salePrice - Number(source.landed_cost_snapshot);
-  const storeBaseUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://matjark.store";
+  const storeBaseUrl = process.env.NEXT_PUBLIC_CUSTOMER_APP_URL?.trim() || "https://matjark.store";
   const publicProductUrl = product.slug ? new URL(`/global-products/${encodeURIComponent(product.slug)}`, storeBaseUrl).toString() : null;
 
   return <section dir="rtl" className="mx-auto grid w-full min-w-0 max-w-6xl gap-5 pb-2">

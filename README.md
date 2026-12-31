@@ -25,6 +25,14 @@
 
 رمز OAuth يحفظ مشفرًا داخل `global_supplier_accounts`. يمنع callback إعادة استخدام state/code، ويتأكد من حالة الارتباط قبل التبادل. تحديث الرموز يأخذ قفلًا ذريًا قصير الأجل في `metadata` الموجودة لمنع تدوير refresh token بالتوازي بين نسخ Control؛ لا يتطلب التغيير Migration. لا تُسجل التوكنات أو محتوى استجابة المزود.
 
+## COD Partner
+
+التكامل في Control فقط، ويستخدم Single Client وPassword Grant على `POST https://integrations.codpartner.com/oauth/token`. يحتاج متغيرات الخادم `CODPARTNER_CLIENT_ID`, `CODPARTNER_CLIENT_SECRET`, `CODPARTNER_USERNAME`, و`CODPARTNER_PASSWORD` الخاصة بحساب Standard client؛ لا تحفظ القيم في المتصفح أو قاعدة البيانات. Access Token يحفظ مشفرًا بخدمة `INTEGRATION_ENCRYPTION_KEY`، ويعاد طلبه باستخدام Password Grant عند انتهاء مدته؛ لا يستخدم التكامل Refresh Token أو endpoint تجديد غير موثق.
+
+مصدر عقد API الوحيد هو [ملف COD Partner llm.md](https://integrations.codpartner.com/llm.md). المسارات المستخدمة: `POST /api/orders`, `POST /api/leads`, `PUT /api/leads/{reference}`, `DELETE /api/leads/{reference}`, `POST /api/webhooks`, `DELETE /api/webhooks/{id}`, و`GET /api/shipping/supported_areas`. يُسجل Webhook بعنوان HTTPS العام في `CODPARTNER_WEBHOOK_URL` وبـBearer token في `CODPARTNER_WEBHOOK_TOKEN`. يجب ضبطهما في بيئة النشر قبل التسجيل. لا توجد واجهة كتالوج منتجات في المصدر؛ أدخل SKU المطابق لدى COD Partner على المنتج المحلي، ولا يتم استيراد كتالوج.
+
+الإرسال من `/admin/integrations/codpartner/orders` يدوي أو دفعات. يلزم اختيار الدولة والعملة من الإعدادات، ويجب أن تطابق مدينة الطلب حرفيًا اسم المدينة في نسخة المناطق المخزنة. لا يُرسل الطلب إن نقصت بيانات العميل/العنوان/SKU أو كانت المدينة غير مدعومة. حالة الفشل أو النتيجة غير المحسومة لا تغيّر حالة الطلب الأصلية. افحص حالة COD Partner قبل إعادة محاولة نتيجة غير محسومة لتفادي إنشاء نسخة مكررة. اختبارات التكامل تستخدم Mock ولا تتصل بحساب الإنتاج.
+
 ## خرائط وإشعارات
 
 حمّل خرائط Google عند الحاجة، ويتطلب المفتاح العام تقييد النطاقات في Google Cloud. يبقى 'MAPS_SERVER_API_KEY' على الخادم. إشعارات Push تحتاج مفاتيح VAPID وإعدادات المتصفح المناسبة.

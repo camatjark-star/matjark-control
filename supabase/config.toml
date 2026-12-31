@@ -140,7 +140,7 @@ max_indexes = 5
 enabled = true
 # The base URL of your website. Used as an allow-list for redirects and for constructing URLs used
 # in emails.
-site_url = "https://control.matjark.store"
+site_url = "http://localhost:3001"
 # The public URL that Auth serves on. Defaults to the API external URL with `/auth/v1` appended.
 # external_url = ""
 # A list of *exact* URLs that auth providers are permitted to redirect to post authentication.
@@ -148,6 +148,12 @@ additional_redirect_urls = [
   "http://localhost:3000/auth/callback",
   "http://localhost:3001/auth/callback",
   "http://localhost:3002/auth/callback",
+  "http://127.0.0.1:3000/auth/callback",
+  "http://127.0.0.1:3001/auth/callback",
+  "http://127.0.0.1:3002/auth/callback",
+  "http://[::1]:3000/auth/callback",
+  "http://[::1]:3001/auth/callback",
+  "http://[::1]:3002/auth/callback",
   "https://matjark.store/auth/callback",
   "https://control.matjark.store/auth/callback",
   "https://driver.matjark.store/auth/callback",

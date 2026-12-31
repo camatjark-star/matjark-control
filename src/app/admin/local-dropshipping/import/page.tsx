@@ -77,9 +77,9 @@ export default async function LocalDropshippingImportPage({ searchParams }: { se
     {params.result === "import-failed" ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm">تعذر استيراد بعض المنتجات. راجع سجل عمليات الدروبشيبنج المحلي.</p> : null}
     {params.result === "local_category_selection_invalid" ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm">التصنيف اليدوي غير صالح أو غير نشط. اختر تصنيفاً رئيسياً نشطاً ثم أعد الاستيراد.</p> : null}
     {params.result === "local_category_selection_required" ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm">تصنيف المورد فارغ أو لا يطابق تصنيفاً نشطاً. اختر تصنيف Matjark يدوياً قبل الاستيراد.</p> : null}
-    {params.result === "category-assignment-migration-missing" ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm">RPC تعيين تصنيف المورد غير متاحة. طبّق Migration 0144 ثم حدّث مخطط PostgREST.</p> : null}
+    {params.result === "category-assignment-migration-missing" ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm">RPC تعيين تصنيف المورد غير متاحة. تحقق من تطبيق Migration 0154 وتحديث مخطط PostgREST.</p> : null}
     {params.result === "category-assignment-permission-denied" ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm">رفضت قاعدة البيانات صلاحية تعيين تصنيف المورد.</p> : null}
-    {params.result === "category-assignment-failed" ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm">تعذر ربط المنتج بمتجر تصنيفه. راجع سجل الخادم وأعد المحاولة.</p> : null}
+    {params.result === "category-assignment-failed" ? <p role="alert" className="rounded-xl bg-orange-50 p-3 text-sm">تعذر ربط قسم المنتج بمتجر المنتجات المحلية. راجع سبب قاعدة البيانات في سجل الخادم.</p> : null}
     {params.result === "select-products" ? <p role="status" className="rounded-xl bg-orange-50 p-3 text-sm">حدد منتجًا واحدًا على الأقل، بحد أقصى 50 منتجًا في العملية.</p> : null}
 
     <nav aria-label="الموردون المحليون" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">

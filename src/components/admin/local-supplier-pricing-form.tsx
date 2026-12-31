@@ -148,7 +148,7 @@ export default function LocalSupplierPricingForm({
   return <form action={reviewLocalSupplierProduct} className="grid min-w-0 content-start gap-2 rounded-xl border border-[var(--line)] bg-white p-2.5 sm:p-3">
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2">
       <div><p className="text-[10px] font-bold text-[var(--brand-orange)]">تسعير Matjark</p><h3 className="text-xs font-black">التكلفة والبيع</h3></div>
-      <span className="rounded-full bg-[var(--surface)] px-2.5 py-1 text-[10px] font-bold">{status === "published" ? customerPublished ? "منشور للعملاء" : "اعتماد محفوظ · غير ظاهر للعملاء" : status === "review" ? "قيد المراجعة" : status}</span>
+      <span className="rounded-full bg-[var(--surface)] px-2.5 py-1 text-[10px] font-bold">{status === "published" ? customerPublished ? "ظاهر في كتالوج المنتجات" : "اعتماد محفوظ · غير ظاهر في المتجر" : status === "review" ? "قيد المراجعة" : status}</span>
     </div>
     <input type="hidden" name="product_id" value={productId}/>
     {returnTo ? <input type="hidden" name="return_to" value={returnTo}/> : null}

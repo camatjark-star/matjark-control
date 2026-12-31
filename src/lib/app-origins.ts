@@ -8,7 +8,7 @@ function appOrigin(value: string | undefined, development: string, live: string)
 /** Public base URLs for navigation between the three separately deployed apps. */
 export const appOrigins = Object.freeze({
   customer: appOrigin(process.env.NEXT_PUBLIC_CUSTOMER_APP_URL, "http://localhost:3000", "https://matjark.store"),
-  control: production ? "https://control.matjark.store" : appOrigin(process.env.NEXT_PUBLIC_CONTROL_APP_URL, "http://localhost:3000", "https://control.matjark.store"),
+  control: production ? "https://control.matjark.store" : appOrigin(process.env.NEXT_PUBLIC_CONTROL_APP_URL, "http://localhost:3001", "https://control.matjark.store"),
   driver: appOrigin(process.env.NEXT_PUBLIC_DRIVER_APP_URL, "http://localhost:3002", "https://driver.matjark.store"),
 });
 
@@ -42,10 +42,11 @@ export function getPostAuthDestination(role: string | null | undefined, requeste
   const next = requestedNext && requestedNext.startsWith("/") && !requestedNext.startsWith("//")
     ? requestedNext
     : null;
+  if (next === "/account/update-password") return next;
   if (role === "super_admin" || role === "admin") {
     return next?.startsWith("/admin") ? next : controlAppRoutes.admin;
   }
   if (role === "vendor") return controlAppRoutes.merchant;
-  if (role === "driver") return appOrigins.driver;
-  return `${appOrigins.customer}/store`;
+  if (role === "driver") return `${controlAppRoutes.login}?auth=wrong_app&app=driver`;
+  return `${controlAppRoutes.login}?auth=wrong_app&app=customer`;
 }
