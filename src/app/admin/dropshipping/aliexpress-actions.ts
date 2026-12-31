@@ -4,11 +4,11 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { fileTypeFromBuffer } from "file-type";
 import { requireAdminPermission } from "@/lib/auth";
-import { decryptProviderSecret, encryptProviderSecret } from "@/lib/dropshipping/secret-vault";
+import { decryptProviderSecret } from "@/lib/dropshipping/secret-vault";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAliExpressProduct, searchAliExpressProducts } from "@/lib/integrations/aliexpress/products";
 import { normalizeAliExpressProduct, normalizeAliExpressProducts, type AliExpressProduct } from "@/lib/integrations/aliexpress/normalize";
-import { refreshAliExpressToken } from "@/lib/integrations/aliexpress/token-manager";
+import { refreshStoredAliExpressAccount } from "@/lib/integrations/aliexpress/token-manager";
 import { readAliExpressStoredCredentials } from "@/lib/integrations/aliexpress/vault";
 import type { AliExpressCredentials } from "@/lib/integrations/aliexpress/types";
 import { ProductTranslationError, translateProductContent, type TranslationOutput } from "@/lib/integrations/translation/deepl";
@@ -34,17 +34,7 @@ async function getAliExpressSession(): Promise<{ token: string; credentials: Ali
   const expiresAt = Date.parse(account.expires_at ?? credentials.accessTokenExpiresAt ?? "");
   if (Number.isFinite(expiresAt) && expiresAt < Date.now() + 60_000) {
     if (!credentials.refreshToken?.trim()) throw new Error("ALIEXPRESS_REFRESH_TOKEN_MISSING");
-    credentials = await refreshAliExpressToken(credentials);
-    const encrypted = encryptProviderSecret(JSON.stringify(credentials));
-    if (!encrypted) throw new Error("ALIEXPRESS_CREDENTIAL_ENCRYPTION_FAILED");
-    const { error: saveError } = await admin.from("global_supplier_accounts").update({
-      ciphertext: `\\x${encrypted.toString("hex")}`,
-      status: "connected",
-      expires_at: credentials.accessTokenExpiresAt,
-      refresh_expires_at: credentials.refreshTokenExpiresAt,
-      updated_at: new Date().toISOString(),
-    }).eq("id", account.id);
-    if (saveError) throw new Error("ALIEXPRESS_CREDENTIAL_SAVE_FAILED");
+    credentials = await refreshStoredAliExpressAccount(account.id);
   }
   return { token: credentials.accessToken, credentials };
 }

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { encryptProviderSecret } from "@/lib/dropshipping/secret-vault";
-import { aliExpressOAuthCookieOptions, exchangeAliExpressCode, hashOAuthValue, safeEqualHex } from "@/lib/integrations/aliexpress/auth";
+import { aliExpressOAuthCookieOptions, exchangeAliExpressCode, hashOAuthValue, isAliExpressOAuthStateValid } from "@/lib/integrations/aliexpress/auth";
 import { AliExpressIntegrationError } from "@/lib/integrations/aliexpress/errors";
 
 export const runtime = "nodejs";
@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
   if (!state || !code) return clearOAuthCookies(redirect(oauthError ? "provider-denied" : "invalid-request"));
   const cookieState = request.cookies.get("aliexpress_oauth_state")?.value;
   const cookieNonce = request.cookies.get("aliexpress_oauth_nonce")?.value;
-  if (!cookieState || !cookieNonce || !safeEqualHex(hashOAuthValue(state), hashOAuthValue(cookieState))) return clearOAuthCookies(redirect("state-mismatch"));
+  if (!cookieState || !cookieNonce) return clearOAuthCookies(redirect("state-mismatch"));
 
   const admin = createAdminClient();
   if (!admin) return clearOAuthCookies(redirect("service-unavailable"));
@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
   const { data: pending } = await admin.from("global_supplier_oauth_states")
     .select("id,initiated_by,nonce_hash,expires_at,consumed_at")
     .eq("provider_id", "aliexpress").eq("state_hash", stateHash).maybeSingle();
-  if (!pending || pending.consumed_at || !safeEqualHex(pending.nonce_hash, hashOAuthValue(cookieNonce)) || new Date(pending.expires_at).getTime() < Date.now()) {
+  if (!pending || !isAliExpressOAuthStateValid({ state, cookieState, cookieNonce, pending })) {
     return clearOAuthCookies(redirect("state-invalid"));
   }
 

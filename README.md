@@ -17,6 +17,14 @@
 
 تدفق OAuth في Control يستخدم `https://control.matjark.store/auth/callback` ويتبادل الرمز قبل توجيه المستخدم. قائمة `additional_redirect_urls` في `supabase/config.toml` تقصر التحويلات على مسارات callback الدقيقة للتطبيقات الثلاثة وبيئات التطوير. إعداد Supabase Auth في لوحة المشروع المستضاف منفصل عن هذا الملف؛ راجع Site URL وRedirect URLs هناك، ولا تعتمد على Site URL كوجهة callback. مشاركة جلسة المتصفح بين المتجر وControl وDriver تتطلب تنسيق اسم/مفتاح الكوكي ونطاق `.matjark.store` وخصائصه في التطبيقات الثلاثة معًا ومراجعة أثرها الأمني؛ لا تغيّر نطاق الكوكي في هذا التطبيق منفردًا.
 
+## AliExpress Open Platform
+
+يستخدم هذا التكامل Seller Authorization المسجل على AliExpress Open Platform، وليس Legacy OAuth. يبدأ التفويض من `https://api-sg.aliexpress.com/oauth/authorize`، ويُبدّل الرمز مرة واحدة بطلب POST موقّع إلى `https://api-sg.aliexpress.com/auth/token/create`. التحديث يستخدم `/rest/auth/token/refresh` مع ترويسة `application/x-www-form-urlencoded`; لا تُرسل `app_secret` أو `redirect_uri` ضمن الطلب. انتهاء code أو استهلاكه سابقًا يعيد خطأ AliExpress `InvalidCode`. مصدر العقد هو [توثيق AliExpress Open Platform لواجهة generateToken](https://open.aliexpress.com/doc/api.htm) و[واجهة refreshToken](https://open.aliexpress.com/doc/api.htm).
+
+اضبط داخل بيئة Control المستقلة `ALIEXPRESS_APP_KEY`, `ALIEXPRESS_APP_SECRET`, و`ALIEXPRESS_CALLBACK_URL`. يجب أن يطابق callback المسجل في إعداد التطبيق النص الكامل `https://control.matjark.store/api/integrations/aliexpress/callback`. `ALIEXPRESS_OAUTH_AUTHORIZE_URL` و`ALIEXPRESS_OAUTH_TOKEN_URL` لهما القيم الافتراضية الرسمية أعلاه ويمكن تركهما كما هما. `ALIEXPRESS_API_BASE_URL` منفصل لطلبات كتالوج AliExpress (الافتراضي `https://api-sg.aliexpress.com/sync`). لا تضع الأسرار في متغير `NEXT_PUBLIC_*`. يمكن استخدام بيانات التطبيق المشفرة في `global_provider_credentials` بدلًا من متغيري المفتاح والسر؛ عند غياب سجل مخزن يستخدم التطبيق متغيرات بيئة Control.
+
+رمز OAuth يحفظ مشفرًا داخل `global_supplier_accounts`. يمنع callback إعادة استخدام state/code، ويتأكد من حالة الارتباط قبل التبادل. تحديث الرموز يأخذ قفلًا ذريًا قصير الأجل في `metadata` الموجودة لمنع تدوير refresh token بالتوازي بين نسخ Control؛ لا يتطلب التغيير Migration. لا تُسجل التوكنات أو محتوى استجابة المزود.
+
 ## خرائط وإشعارات
 
 حمّل خرائط Google عند الحاجة، ويتطلب المفتاح العام تقييد النطاقات في Google Cloud. يبقى 'MAPS_SERVER_API_KEY' على الخادم. إشعارات Push تحتاج مفاتيح VAPID وإعدادات المتصفح المناسبة.

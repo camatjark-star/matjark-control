@@ -1,14 +1,10 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { decryptProviderSecret, encryptProviderSecret } from "@/lib/dropshipping/secret-vault";
-import { refreshAliExpressToken } from "@/lib/integrations/aliexpress/token-manager";
-import type { AliExpressCredentials } from "@/lib/integrations/aliexpress/types";
+import { refreshStoredAliExpressAccount } from "@/lib/integrations/aliexpress/token-manager";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function decode(value: string) { return value.startsWith("\\x") ? Buffer.from(value.slice(2), "hex") : Buffer.from(value, "base64"); }
 
 export async function POST(request: Request) {
   const db = await createClient();
@@ -22,15 +18,11 @@ export async function POST(request: Request) {
   }
   const admin = createAdminClient();
   if (!admin) return NextResponse.redirect(new URL("/admin/dropshipping?integration=service-unavailable", request.url));
-  const { data: account } = await admin.from("global_supplier_accounts").select("id,ciphertext").eq("provider_id", "aliexpress").is("deleted_at", null).order("updated_at", { ascending: false }).limit(1).maybeSingle();
-  if (!account?.ciphertext) return NextResponse.redirect(new URL("/admin/dropshipping?integration=no-account", request.url));
+  const { data: account, error: accountError } = await admin.from("global_supplier_accounts").select("id").eq("provider_id", "aliexpress").is("deleted_at", null).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+  if (accountError) return NextResponse.redirect(new URL("/admin/dropshipping?integration=refresh-failed", request.url));
+  if (!account) return NextResponse.redirect(new URL("/admin/dropshipping?integration=no-account", request.url));
   try {
-    const credentials = JSON.parse(decryptProviderSecret(decode(account.ciphertext)) || "{}") as AliExpressCredentials;
-    const refreshed = await refreshAliExpressToken(credentials);
-    const encrypted = encryptProviderSecret(JSON.stringify(refreshed));
-    if (!encrypted) throw new Error("credential encryption failed");
-    const { error } = await admin.from("global_supplier_accounts").update({ ciphertext: `\\x${encrypted.toString("hex")}`, status: "connected", expires_at: refreshed.accessTokenExpiresAt, refresh_expires_at: refreshed.refreshTokenExpiresAt, updated_by: user.id, updated_at: new Date().toISOString() }).eq("id", account.id);
-    if (error) throw error;
+    await refreshStoredAliExpressAccount(account.id, user.id, true);
     await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: user.id, event_type: "oauth_refresh", outcome: "success", metadata: {} });
     return NextResponse.redirect(new URL("/admin/dropshipping?integration=refreshed", request.url));
   } catch (error) {

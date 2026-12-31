@@ -20,7 +20,7 @@ export async function readAliExpressStoredCredentials(): Promise<AliExpressStore
   if (!admin) throw new Error("ALIEXPRESS_CREDENTIAL_SERVICE_UNAVAILABLE");
   const { data, error } = await admin.from("global_provider_credentials").select("ciphertext").eq("provider_id", "aliexpress").maybeSingle();
   if (error) throw new Error("ALIEXPRESS_CREDENTIAL_READ_FAILED");
-  if (!data?.ciphertext) throw new Error("ALIEXPRESS_CREDENTIAL_NOT_SAVED");
+  if (!data?.ciphertext) return null;
   let raw: string | null;
   try { raw = decryptProviderSecret(decodeDatabaseCiphertext(data.ciphertext)); }
   catch { throw new Error("ALIEXPRESS_CREDENTIAL_DECRYPT_FAILED"); }

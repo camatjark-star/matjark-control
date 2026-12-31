@@ -1,13 +1,181 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_ALIEXPRESS_TOKEN_URL, aliExpressOAuthCookieOptions, hashOAuthValue, newOAuthState, safeEqualHex } from "../src/lib/integrations/aliexpress/auth";
+import {
+  aliExpressOAuthCookieOptions,
+  aliExpressRefreshEndpoint,
+  buildAliExpressAuthorizationUrl,
+  DEFAULT_ALIEXPRESS_TOKEN_URL,
+  exchangeAliExpressCodeWithConfig,
+  hashOAuthValue,
+  isAliExpressOAuthStateValid,
+  newOAuthState,
+  refreshAliExpressTokenWithConfig,
+  safeEqualHex,
+  type AliExpressOAuthConfig,
+} from "../src/lib/integrations/aliexpress/auth";
 import { signAliExpressParams } from "../src/lib/integrations/aliexpress/signature";
 import { positiveInteger, requiredString } from "../src/lib/integrations/aliexpress/schemas";
 import { normalizeAliExpressProduct, normalizeAliExpressProducts } from "../src/lib/integrations/aliexpress/normalize";
 import { encryptProviderSecret, decryptProviderSecret } from "../src/lib/dropshipping/secret-vault";
 
-test("AliExpress OAuth uses the official Singapore POST token endpoint", () => {
-  assert.equal(DEFAULT_ALIEXPRESS_TOKEN_URL, "https://api-sg.aliexpress.com/oauth/access_token");
+const oauthConfig: AliExpressOAuthConfig = {
+  appKey: "fixture-app-key",
+  appSecret: "fixture-app-secret",
+  callbackUrl: "https://control.matjark.store/api/integrations/aliexpress/callback",
+  authorizeUrl: "https://api-sg.aliexpress.com/oauth/authorize",
+  tokenUrl: DEFAULT_ALIEXPRESS_TOKEN_URL,
+  apiBaseUrl: "https://api-sg.aliexpress.com/sync",
+};
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json;charset=utf-8" },
+  });
+}
+
+function hasIntegrationCode(error: unknown, code: string) {
+  return error instanceof Error && "code" in error && error.code === code;
+}
+
+test("AliExpress Seller Authorization builds the registered redirect URI and includes state", () => {
+  const url = new URL(buildAliExpressAuthorizationUrl(oauthConfig, "state-value"));
+  assert.equal(url.origin + url.pathname, "https://api-sg.aliexpress.com/oauth/authorize");
+  assert.equal(url.searchParams.get("response_type"), "code");
+  assert.equal(url.searchParams.get("client_id"), oauthConfig.appKey);
+  assert.equal(url.searchParams.get("redirect_uri"), oauthConfig.callbackUrl);
+  assert.equal(url.searchParams.get("state"), "state-value");
+  assert.equal(url.searchParams.has("client_secret"), false);
+});
+
+test("AliExpress Seller Authorization exchanges code at the signed Open Platform endpoint", async () => {
+  let requestUrl = "";
+  let requestInit: RequestInit | undefined;
+  let requestSecretLeaked = false;
+  const credentials = await exchangeAliExpressCodeWithConfig("single-use-code", oauthConfig, async (input, init) => {
+    requestUrl = String(input);
+    requestInit = init;
+    requestSecretLeaked = String(input).includes(oauthConfig.appSecret) || String(init?.body).includes(oauthConfig.appSecret);
+    return jsonResponse({
+      code: "0",
+      access_token: "fixture-access",
+      refresh_token: "fixture-refresh",
+      expires_in: "3600",
+      refresh_expires_in: "86400",
+      account_id: "seller-123",
+    });
+  });
+  assert.equal(requestUrl, "https://api-sg.aliexpress.com/auth/token/create");
+  assert.equal(requestInit?.method, "POST");
+  assert.match(String(new Headers(requestInit?.headers).get("content-type")), /application\/x-www-form-urlencoded/);
+  const form = new URLSearchParams(String(requestInit?.body));
+  const signature = form.get("sign");
+  form.delete("sign");
+  assert.equal(form.get("code"), "single-use-code");
+  assert.equal(form.get("app_key"), oauthConfig.appKey);
+  assert.equal(form.get("sign_method"), "sha256");
+  assert.equal(form.has("client_secret"), false);
+  assert.equal(form.has("redirect_uri"), false);
+  assert.equal(form.has("grant_type"), false);
+  assert.equal(signature, signAliExpressParams(Object.fromEntries(form), oauthConfig.appSecret, "hmac-sha256"));
+  assert.equal(requestSecretLeaked, false);
+  assert.deepEqual(credentials, {
+    accessToken: "fixture-access",
+    refreshToken: "fixture-refresh",
+    accessTokenExpiresAt: credentials.accessTokenExpiresAt,
+    refreshTokenExpiresAt: credentials.refreshTokenExpiresAt,
+    accountId: "seller-123",
+  });
+  assert.ok(Date.parse(credentials.accessTokenExpiresAt) > Date.now());
+  assert.ok(Date.parse(credentials.refreshTokenExpiresAt) > Date.now());
+});
+
+test("AliExpress HTTP 404 remains an endpoint error, not a credentials error", async () => {
+  let requests = 0;
+  await assert.rejects(
+    exchangeAliExpressCodeWithConfig("fixture-code", oauthConfig, async () => {
+      requests++;
+      return new Response("<html>Not found</html>", {
+      status: 404,
+      headers: { "content-type": "text/html" },
+      });
+    }),
+    (error: unknown) => hasIntegrationCode(error, "ALIEXPRESS_TOKEN_HTTP_404"),
+  );
+  assert.equal(requests, 1);
+});
+
+test("AliExpress malformed JSON is rejected without exposing response contents", async () => {
+  await assert.rejects(
+    exchangeAliExpressCodeWithConfig("fixture-code", oauthConfig, async () => new Response("private-token-material", {
+      headers: { "content-type": "application/json" },
+    })),
+    (error: unknown) => hasIntegrationCode(error, "ALIEXPRESS_TOKEN_RESPONSE_INVALID_JSON")
+      && error instanceof Error
+      && !error.message.includes("private-token-material"),
+  );
+});
+
+test("AliExpress successful responses with a non-JSON content type are rejected", async () => {
+  await assert.rejects(
+    exchangeAliExpressCodeWithConfig("fixture-code", oauthConfig, async () => new Response("not-json", {
+      headers: { "content-type": "text/plain" },
+    })),
+    (error: unknown) => hasIntegrationCode(error, "ALIEXPRESS_TOKEN_RESPONSE_INVALID_CONTENT_TYPE"),
+  );
+});
+
+test("AliExpress expired and replayed authorization codes use the provider error", async () => {
+  await assert.rejects(
+    exchangeAliExpressCodeWithConfig("expired-code", oauthConfig, async () => jsonResponse({ code: "InvalidCode" }, 400)),
+    (error: unknown) => hasIntegrationCode(error, "ALIEXPRESS_TOKEN_INVALIDCODE"),
+  );
+});
+
+test("AliExpress refresh uses the Open Platform refresh endpoint and preserves rotated credentials", async () => {
+  assert.equal(
+    aliExpressRefreshEndpoint(oauthConfig.tokenUrl),
+    "https://api-sg.aliexpress.com/rest/auth/token/refresh",
+  );
+  let requestUrl = "";
+  let requestInit: RequestInit | undefined;
+  const credentials = await refreshAliExpressTokenWithConfig({
+    accessToken: "old-access",
+    refreshToken: "old-refresh",
+    accessTokenExpiresAt: new Date(0).toISOString(),
+    refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+  }, oauthConfig, async (input, init) => {
+    requestUrl = String(input);
+    requestInit = init;
+    return jsonResponse({
+      code: "0",
+      access_token: "new-access",
+      refresh_token: "rotated-refresh",
+      expires_in: 3600,
+      refresh_expires_in: 86400,
+    });
+  });
+  assert.equal(requestUrl, "https://api-sg.aliexpress.com/rest/auth/token/refresh");
+  const form = new URLSearchParams(String(requestInit?.body));
+  assert.equal(form.get("refresh_token"), "old-refresh");
+  assert.equal(form.has("client_secret"), false);
+  assert.equal(credentials.accessToken, "new-access");
+  assert.equal(credentials.refreshToken, "rotated-refresh");
+});
+
+test("AliExpress callback state is bound to its cookie and an unconsumed, unexpired database record", () => {
+  const state = "state-value";
+  const nonce = "nonce-value";
+  const now = Date.now();
+  const pending = {
+    nonce_hash: hashOAuthValue(nonce),
+    expires_at: new Date(now + 60_000).toISOString(),
+    consumed_at: null,
+  };
+  assert.equal(isAliExpressOAuthStateValid({ state, cookieState: state, cookieNonce: nonce, pending, now }), true);
+  assert.equal(isAliExpressOAuthStateValid({ state, cookieState: "other-state", cookieNonce: nonce, pending, now }), false);
+  assert.equal(isAliExpressOAuthStateValid({ state, cookieState: state, cookieNonce: nonce, pending: { ...pending, consumed_at: new Date().toISOString() }, now }), false);
+  assert.equal(isAliExpressOAuthStateValid({ state, cookieState: state, cookieNonce: nonce, pending: { ...pending, expires_at: new Date(now - 1).toISOString() }, now }), false);
 });
 
 test("AliExpress OAuth state is high entropy and replay-safe by constant-time hash comparison", () => {
