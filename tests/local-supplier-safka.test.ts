@@ -6,6 +6,32 @@ import { hydrateSafkaProducts, matchLocalCategoryId, mergeReviewedVariantCosts, 
 import { safeLocalSupplierImageUrl } from "../src/lib/integrations/local-suppliers/media";
 import { isLocalSupplierVariantAvailable, resolveLocalSupplierVariantCost } from "../src/lib/integrations/local-suppliers/publication";
 import { isLocalSupplierProductCustomerVisible } from "../src/lib/integrations/local-suppliers/publication-visibility";
+import { getLocalSupplierDispatchBlockReason } from "../src/lib/integrations/local-suppliers/dispatch-eligibility";
+
+test("local supplier dispatch requires confirmed payment except for supported cash-on-delivery orders", () => {
+  const base = {
+    orderStatus: "pending",
+    paymentStatus: "paid",
+    paymentMethod: "instapay",
+    customerCodSupported: false,
+  };
+
+  assert.equal(getLocalSupplierDispatchBlockReason(base), null);
+  assert.equal(getLocalSupplierDispatchBlockReason({ ...base, paymentStatus: "pending" }), "payment_not_confirmed");
+  assert.equal(getLocalSupplierDispatchBlockReason({ ...base, orderStatus: "cancelled" }), "order_cancelled");
+  assert.equal(getLocalSupplierDispatchBlockReason({ ...base, paymentStatus: "refunded" }), "payment_reversed");
+  assert.equal(getLocalSupplierDispatchBlockReason({
+    ...base,
+    paymentStatus: "pending",
+    paymentMethod: "cash",
+    customerCodSupported: true,
+  }), null);
+  assert.equal(getLocalSupplierDispatchBlockReason({
+    ...base,
+    paymentStatus: "pending",
+    paymentMethod: "cash",
+  }), "cash_not_supported");
+});
 
 test("customer visibility requires the same active publication links as the public catalog policy", () => {
   const input = {

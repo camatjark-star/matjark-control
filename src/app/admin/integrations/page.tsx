@@ -139,6 +139,8 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
   const localResult = typeof params.local_result === "string" ? params.local_result : "";
   const messages: Record<string, string> = {
     connected: "تم إكمال التفويض؛ اختبر API قبل اعتبار الاستيراد جاهزًا.",
+    "oauth-saved": "أُكمل تفويض AliExpress وحُفظ التوكن مشفرًا. اختبر API قبل اعتبار الاتصال جاهزًا.",
+    "oauth-saved-audit-failed": "حُفظ تفويض AliExpress، لكن تعذر تسجيل حدث التدقيق؛ اختبر API وراجع سجل النظام.",
     "api-tested": "نجح اختبار واجهة AliExpress فعليًا.",
     "api-test-failed": "فشل اختبار AliExpress؛ لم يُعلن التكامل جاهزًا.",
     "no-account": "لا يوجد حساب تفويض محفوظ بعد.",
@@ -214,6 +216,16 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
   const connectedCount = [...globalCards, ...localCards].filter((card) => card.status.kind === "connected").length + Number(codPartnerStatus.kind === "connected");
   const totalCount = globalCards.length + localCards.length + 1;
   const statusCount = new Intl.NumberFormat("ar-EG").format(connectedCount);
+  const oauthCode = typeof params.oauth_code === "string" && /^[A-Z0-9_]{1,64}$/.test(params.oauth_code)
+    ? params.oauth_code
+    : null;
+  const integrationMessage = integration === "token-exchange-failed"
+    ? oauthCode === "ALIEXPRESS_TOKEN_INVALIDCODE"
+      ? "انتهت صلاحية رمز التفويض أو استُخدم سابقًا. ابدأ التفويض من جديد؛ لا يمكن إعادة استخدام الرمز."
+      : oauthCode === "ALIEXPRESS_TOKEN_HTTP_404"
+        ? "لم تُعثر AliExpress على نقطة تبادل التوكن. تحقّق من إعداد endpoint في بيئة Control ثم ابدأ التفويض برمز جديد."
+      : `تعذر تبادل رمز AliExpress${oauthCode ? ` (${oauthCode})` : ""}. تحقق من إعدادات التطبيق ثم أعد التفويض.`
+    : messages[integration] ?? `نتيجة التكامل: ${integration}`;
 
   return (
     <section dir="rtl" className="grid min-w-0 gap-6">
@@ -242,7 +254,7 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
         </div>
       </header>
 
-      {integration ? <p role={integration === "api-test-failed" || integration === "denied" ? "alert" : "status"} className="rounded-2xl border border-[var(--line)] bg-[var(--surface-raised)] p-4 text-sm leading-6">{messages[integration] ?? `نتيجة التكامل: ${integration}`}</p> : null}
+      {integration ? <p role={integration === "api-test-failed" || integration === "denied" || integration === "token-exchange-failed" ? "alert" : "status"} className="rounded-2xl border border-[var(--line)] bg-[var(--surface-raised)] p-4 text-sm leading-6">{integrationMessage}</p> : null}
       {localResult ? <p role={localResult === "connection-failed" ? "alert" : "status"} className="rounded-2xl border border-[var(--line)] bg-[var(--surface-raised)] p-4 text-sm leading-6">{localMessages[localResult] ?? "تمت معالجة طلب الاتصال المحلي."}</p> : null}
       {globalResult.error || localResultQuery.error || localCredentialError ? <p role="alert" className="rounded-2xl border border-orange-200 bg-orange-50 p-4 text-sm leading-6 text-orange-950">تعذر تحميل بعض حالات المنصات أو بيانات إعدادها من قاعدة البيانات.</p> : null}
 

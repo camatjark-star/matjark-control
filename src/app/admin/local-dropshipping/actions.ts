@@ -10,6 +10,7 @@ import { encryptProviderSecret } from "@/lib/dropshipping/secret-vault";
 import { createSafkaClient, normalizeSafkaProduct, SafkaApiError, validateSafkaApiKeyInput } from "@/lib/integrations/local-suppliers/safka";
 import { readSafkaApiKey } from "@/lib/integrations/local-suppliers/credentials";
 import { parsePendingLocalSupplierCredential } from "@/lib/integrations/local-suppliers/adapter";
+import { getLocalSupplierDispatchBlockReason } from "@/lib/integrations/local-suppliers/dispatch-eligibility";
 import { isLocalSupplierVariantAvailable, resolveLocalSupplierVariantCost } from "@/lib/integrations/local-suppliers/publication";
 import { hydrateSafkaProducts, matchLocalCategoryId, mergeReviewedVariantCosts, providerProductUpsertRow, resolveLocalCategoryId } from "@/lib/integrations/local-suppliers/catalog";
 
@@ -789,11 +790,26 @@ export async function dispatchSafkaSupplierOrder(form: FormData) {
 
   const admin = createAdminClient();
   if (!admin) adminUnavailableRedirect("service-unavailable");
-  const [{ data: order, error: orderReadError }, { data: items, error: itemsError }] = await Promise.all([
-    admin.from("orders").select("id,customer_id,address_id,order_number,notes").eq("id", supplierOrder.order_id).maybeSingle(),
+  const [
+    { data: order, error: orderReadError },
+    { data: items, error: itemsError },
+    { data: provider, error: providerError },
+  ] = await Promise.all([
+    admin.from("orders").select("id,customer_id,address_id,order_number,notes,status,payment_status,payment_method").eq("id", supplierOrder.order_id).maybeSingle(),
     admin.from("local_dropship_order_items").select("external_product_id,external_variant_id,quantity").eq("supplier_order_id", supplierOrder.id),
+    admin.from("local_dropship_providers").select("customer_cod_supported").eq("id", supplierOrder.provider_id).maybeSingle(),
   ]);
-  if (orderReadError || itemsError || !order || !items?.length || items.some((item) => !item.external_variant_id)) adminUnavailableRedirect("supplier-order-needs-review");
+  if (orderReadError || itemsError || providerError || !order || !provider || !items?.length || items.some((item) => !item.external_variant_id)) adminUnavailableRedirect("supplier-order-needs-review");
+  const dispatchBlockReason = getLocalSupplierDispatchBlockReason({
+    orderStatus: order.status,
+    paymentStatus: order.payment_status,
+    paymentMethod: order.payment_method,
+    customerCodSupported: provider.customer_cod_supported,
+  });
+  if (dispatchBlockReason === "order_cancelled") adminUnavailableRedirect("supplier-order-cancelled");
+  if (dispatchBlockReason === "payment_reversed") adminUnavailableRedirect("supplier-order-payment-reversed");
+  if (dispatchBlockReason === "payment_not_confirmed") adminUnavailableRedirect("supplier-order-payment-not-confirmed");
+  if (dispatchBlockReason === "cash_not_supported") adminUnavailableRedirect("supplier-cod-not-supported");
   const [{ data: customer }, { data: address }] = await Promise.all([
     admin.from("profiles").select("full_name,phone").eq("id", order.customer_id).maybeSingle(),
     order.address_id ? admin.from("addresses").select("line1,line2,city,phone").eq("id", order.address_id).maybeSingle() : Promise.resolve({ data: null }),

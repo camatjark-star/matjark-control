@@ -9,6 +9,7 @@ import {
   hashOAuthValue,
   isAliExpressOAuthStateValid,
   newOAuthState,
+  normalizeAliExpressTokenEndpoint,
   refreshAliExpressTokenWithConfig,
   safeEqualHex,
   type AliExpressOAuthConfig,
@@ -65,7 +66,7 @@ test("AliExpress Seller Authorization exchanges code at the signed Open Platform
       account_id: "seller-123",
     });
   });
-  assert.equal(requestUrl, "https://api-sg.aliexpress.com/auth/token/create");
+  assert.equal(requestUrl, "https://api-sg.aliexpress.com/rest/auth/token/create");
   assert.equal(requestInit?.method, "POST");
   assert.match(String(new Headers(requestInit?.headers).get("content-type")), /application\/x-www-form-urlencoded/);
   const form = new URLSearchParams(String(requestInit?.body));
@@ -88,6 +89,18 @@ test("AliExpress Seller Authorization exchanges code at the signed Open Platform
   });
   assert.ok(Date.parse(credentials.accessTokenExpiresAt) > Date.now());
   assert.ok(Date.parse(credentials.refreshTokenExpiresAt) > Date.now());
+});
+
+test("AliExpress token endpoint normalizes legacy production and REST-base environment values", () => {
+  assert.equal(
+    normalizeAliExpressTokenEndpoint("https://api-sg.aliexpress.com/auth/token/create"),
+    "https://api-sg.aliexpress.com/rest/auth/token/create",
+  );
+  assert.equal(
+    normalizeAliExpressTokenEndpoint("https://api-sg.aliexpress.com/rest"),
+    "https://api-sg.aliexpress.com/rest/auth/token/create",
+  );
+  assert.equal(normalizeAliExpressTokenEndpoint(), DEFAULT_ALIEXPRESS_TOKEN_URL);
 });
 
 test("AliExpress HTTP 404 remains an endpoint error, not a credentials error", async () => {

@@ -3,7 +3,7 @@ import type { AliExpressCredentials, AliExpressTokenResponse } from "./types";
 import { AliExpressIntegrationError } from "./errors";
 import { signAliExpressParams } from "./signature";
 
-export const DEFAULT_ALIEXPRESS_TOKEN_URL = "https://api-sg.aliexpress.com/auth/token/create";
+export const DEFAULT_ALIEXPRESS_TOKEN_URL = "https://api-sg.aliexpress.com/rest/auth/token/create";
 
 export type AliExpressOAuthConfig = {
   appKey: string;
@@ -16,6 +16,17 @@ export type AliExpressOAuthConfig = {
 
 type TokenParameters = Record<string, string>;
 type Fetcher = typeof fetch;
+
+export function normalizeAliExpressTokenEndpoint(value?: string) {
+  const endpoint = new URL(value?.trim() || DEFAULT_ALIEXPRESS_TOKEN_URL);
+  if (
+    endpoint.hostname === "api-sg.aliexpress.com"
+    && ["/auth/token/create", "/rest"].includes(endpoint.pathname.replace(/\/$/, ""))
+  ) {
+    endpoint.pathname = "/rest/auth/token/create";
+  }
+  return endpoint.toString();
+}
 
 export function hashOAuthValue(value: string) { return createHash("sha256").update(value).digest("hex"); }
 export function newOAuthState() { return randomBytes(32).toString("base64url"); }
@@ -38,7 +49,7 @@ export async function aliexpressConfig() {
   const appSecret = stored?.appSecret || process.env.ALIEXPRESS_APP_SECRET?.trim();
   const callbackUrl = stored?.callbackUrl || process.env.ALIEXPRESS_CALLBACK_URL?.trim() || "https://control.matjark.store/api/integrations/aliexpress/callback";
   const authorizeUrl = process.env.ALIEXPRESS_OAUTH_AUTHORIZE_URL?.trim() || "https://api-sg.aliexpress.com/oauth/authorize";
-  const tokenUrl = process.env.ALIEXPRESS_OAUTH_TOKEN_URL?.trim() || DEFAULT_ALIEXPRESS_TOKEN_URL;
+  const tokenUrl = normalizeAliExpressTokenEndpoint(process.env.ALIEXPRESS_OAUTH_TOKEN_URL);
   const apiBaseUrl = process.env.ALIEXPRESS_API_BASE_URL?.trim() || "https://api-sg.aliexpress.com/sync";
   return { appKey, appSecret, callbackUrl, authorizeUrl, tokenUrl, apiBaseUrl };
 }
