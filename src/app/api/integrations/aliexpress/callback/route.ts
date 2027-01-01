@@ -110,10 +110,27 @@ export async function GET(request: NextRequest) {
         : "ALIEXPRESS_TOKEN_EXCHANGE_FAILED";
     const requestId = error instanceof AliExpressIntegrationError ? error.requestId : undefined;
     const traceId = error instanceof AliExpressIntegrationError ? error.traceId : undefined;
-    await admin.from("global_supplier_integration_audit").insert({ provider_id: "aliexpress", actor_id: actorId, event_type: "oauth_callback", outcome: "failure", metadata: { code, request_id: requestId, trace_id: traceId } });
+    const details = error instanceof AliExpressIntegrationError ? error.details : undefined;
+    await admin.from("global_supplier_integration_audit").insert({
+      provider_id: "aliexpress",
+      actor_id: actorId,
+      event_type: "oauth_callback",
+      outcome: "failure",
+      metadata: {
+        code,
+        http_status: details?.httpStatus,
+        provider_code: details?.providerCode,
+        content_type: details?.contentType,
+        request_id: requestId,
+        trace_id: traceId,
+      },
+    });
     const destination = `/admin/integrations?integration=token-exchange-failed&oauth_code=${encodeURIComponent(code)}`;
-    const response = user ? NextResponse.redirect(new URL(destination, request.url))
-      : NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(destination)}`, request.url));
+    const providerCode = details?.providerCode && /^[A-Z0-9_.:-]{1,64}$/i.test(details.providerCode)
+      ? `&provider_code=${encodeURIComponent(details.providerCode)}`
+      : "";
+    const response = user ? NextResponse.redirect(new URL(`${destination}${providerCode}`, request.url))
+      : NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(`${destination}${providerCode}`)}`, request.url));
     return clearOAuthCookies(response);
   }
 }

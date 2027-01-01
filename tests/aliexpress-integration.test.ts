@@ -75,11 +75,14 @@ test("AliExpress Seller Authorization exchanges code at the signed Open Platform
   assert.equal(form.get("code"), "single-use-code");
   assert.equal(form.get("app_key"), oauthConfig.appKey);
   assert.equal(form.get("sign_method"), "sha256");
+  assert.ok(Number(form.get("timestamp")) > Date.now() - 60_000);
+  assert.ok(Number(form.get("timestamp")) <= Date.now() + 1_000);
   assert.equal(form.has("client_secret"), false);
   assert.equal(form.has("redirect_uri"), false);
   assert.equal(form.has("grant_type"), false);
   assert.equal(signature, signAliExpressParams(Object.fromEntries(form), oauthConfig.appSecret, "hmac-sha256"));
   assert.equal(requestSecretLeaked, false);
+  assert.equal(requestInit?.redirect, "manual");
   assert.deepEqual(credentials, {
     accessToken: "fixture-access",
     refreshToken: "fixture-refresh",
@@ -101,21 +104,68 @@ test("AliExpress token endpoint normalizes legacy production and REST-base envir
     "https://api-sg.aliexpress.com/rest/auth/token/create",
   );
   assert.equal(normalizeAliExpressTokenEndpoint(), DEFAULT_ALIEXPRESS_TOKEN_URL);
+  assert.throws(
+    () => normalizeAliExpressTokenEndpoint("https://api-sg.aliexpress.com/rest/rest/auth/token/create"),
+    (error: unknown) => hasIntegrationCode(error, "ALIEXPRESS_TOKEN_ENDPOINT_INVALID"),
+  );
 });
 
 test("AliExpress HTTP 404 remains an endpoint error, not a credentials error", async () => {
   let requests = 0;
+  let observedError: unknown;
   await assert.rejects(
     exchangeAliExpressCodeWithConfig("fixture-code", oauthConfig, async () => {
       requests++;
-      return new Response("<html>Not found</html>", {
-      status: 404,
-      headers: { "content-type": "text/html" },
-      });
+      return jsonResponse({
+        code: "RouteNotFound",
+        message: "provider response must not be copied into an error",
+        request_id: "fixture-request",
+        _trace_id_: "fixture-trace",
+      }, 404);
     }),
-    (error: unknown) => hasIntegrationCode(error, "ALIEXPRESS_TOKEN_HTTP_404"),
+    (error: unknown) => {
+      observedError = error;
+      return hasIntegrationCode(error, "ALIEXPRESS_TOKEN_HTTP_404");
+    },
   );
   assert.equal(requests, 1);
+  assert.ok(observedError instanceof Error && "details" in observedError);
+  if (observedError instanceof Error && "details" in observedError) {
+    const details = observedError.details as { providerCode?: string; httpStatus?: number };
+    assert.equal(details.providerCode, "RouteNotFound");
+    assert.equal(details.httpStatus, 404);
+    assert.equal(observedError.message.includes("provider response"), false);
+    assert.equal("requestId" in observedError && observedError.requestId, "fixture-request");
+    assert.equal("traceId" in observedError && observedError.traceId, "fixture-trace");
+  }
+});
+
+test("AliExpress token endpoint redirects are not followed to another route", async () => {
+  let redirectMode: RequestRedirect | undefined;
+  await assert.rejects(
+    exchangeAliExpressCodeWithConfig("fixture-code", oauthConfig, async (_input, init) => {
+      redirectMode = init?.redirect as RequestRedirect | undefined;
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://api-sg.aliexpress.com/rest/auth/token/create" },
+      });
+    }),
+    (error: unknown) => hasIntegrationCode(error, "ALIEXPRESS_TOKEN_HTTP_302"),
+  );
+  assert.equal(redirectMode, "manual");
+});
+
+test("AliExpress HTTP 404 non-JSON responses retain safe response metadata", async () => {
+  await assert.rejects(
+    exchangeAliExpressCodeWithConfig("fixture-code", oauthConfig, async () => new Response("<html>not-found</html>", {
+      status: 404,
+      headers: { "content-type": "text/html", "x-request-id": "fixture-html-request" },
+    })),
+    (error: unknown) => hasIntegrationCode(error, "ALIEXPRESS_TOKEN_HTTP_404")
+      && error instanceof Error
+      && "details" in error
+      && (error.details as { contentType?: string }).contentType === "text/html",
+  );
 });
 
 test("AliExpress malformed JSON is rejected without exposing response contents", async () => {

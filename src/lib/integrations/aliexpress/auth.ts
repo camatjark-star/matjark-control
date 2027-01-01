@@ -19,12 +19,16 @@ type Fetcher = typeof fetch;
 
 export function normalizeAliExpressTokenEndpoint(value?: string) {
   const endpoint = new URL(value?.trim() || DEFAULT_ALIEXPRESS_TOKEN_URL);
-  if (
-    endpoint.hostname === "api-sg.aliexpress.com"
-    && ["/auth/token/create", "/rest"].includes(endpoint.pathname.replace(/\/$/, ""))
-  ) {
-    endpoint.pathname = "/rest/auth/token/create";
+  if (endpoint.hostname === "api-sg.aliexpress.com") {
+    const path = endpoint.pathname.replace(/\/+$/, "");
+    if (["", "/auth/token/create", "/rest"].includes(path)) {
+      endpoint.pathname = "/rest/auth/token/create";
+    } else if (path !== "/rest/auth/token/create") {
+      throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_ENDPOINT_INVALID");
+    }
   }
+  endpoint.search = "";
+  endpoint.hash = "";
   return endpoint.toString();
 }
 
@@ -194,52 +198,66 @@ export async function requestAliExpressToken(
       },
       body: form.toString(),
       cache: "no-store",
+      redirect: "manual",
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
     throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_NETWORK_ERROR", "Could not reach the AliExpress token endpoint.");
   }
 
-  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
   const requestId = response.headers.get("x-request-id") || response.headers.get("x-requestid") || undefined;
   const traceId = response.headers.get("x-trace-id") || undefined;
   const raw = await response.text();
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  let root: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      root = parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Keep provider response bodies out of errors and logs.
+  }
+  const data = root ? flattenTokenResponse(root) : null;
+  const candidateRequestId = typeof data?.request_id === "string" ? data.request_id
+    : typeof data?.requestId === "string" ? data.requestId
+      : typeof data?.trace_id === "string" ? data.trace_id
+        : undefined;
+  const candidateTraceId = typeof data?._trace_id_ === "string" ? data._trace_id_
+    : typeof data?.trace_id === "string" ? data.trace_id
+      : undefined;
+  const finalRequestId = requestId || candidateRequestId;
+  const finalTraceId = traceId || candidateTraceId;
+  const apiCode = data?.error_code ?? data?.errorCode
+    ?? (data?.code !== undefined && String(data.code) !== "0" ? data.code : undefined);
+  const providerCode = typeof apiCode === "string" || typeof apiCode === "number"
+    ? String(apiCode).slice(0, 64)
+    : undefined;
+  const details = {
+    httpStatus: response.status,
+    providerCode,
+    contentType: contentType.slice(0, 100),
+  };
   if (response.status === 404) {
-    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_HTTP_404", "AliExpress token endpoint was not found.", requestId, traceId);
+    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_HTTP_404", "AliExpress token endpoint returned HTTP 404.", finalRequestId, finalTraceId, details);
   }
   if (!isJsonContentType(contentType)) {
     if (!response.ok) {
-      throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_HTTP_${response.status}`, `AliExpress token endpoint returned HTTP ${response.status}.`, requestId, traceId);
+      throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_HTTP_${response.status}`, `AliExpress token endpoint returned HTTP ${response.status}.`, finalRequestId, finalTraceId, details);
     }
-    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID_CONTENT_TYPE", "AliExpress token endpoint did not return JSON.", requestId, traceId);
+    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID_CONTENT_TYPE", "AliExpress token endpoint did not return JSON.", finalRequestId, finalTraceId, details);
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID_JSON", "AliExpress token endpoint returned invalid JSON.", requestId, traceId);
+  if (!root || !data) {
+    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID_JSON", "AliExpress token endpoint returned invalid JSON.", finalRequestId, finalTraceId, details);
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_RESPONSE_INVALID_FIELDS", "AliExpress token endpoint returned an unexpected JSON shape.", requestId, traceId);
-  }
-  const root = parsed as Record<string, unknown>;
-  const data = flattenTokenResponse(root);
-  const candidateRequestId = typeof data.request_id === "string" ? data.request_id
-    : typeof data.requestId === "string" ? data.requestId
-      : typeof data.trace_id === "string" ? data.trace_id
-        : undefined;
-  const finalRequestId = requestId || candidateRequestId;
-  const finalTraceId = traceId || (typeof data.trace_id === "string" ? data.trace_id : undefined);
-  const apiCode = data.error_code ?? data.errorCode
-    ?? (data.code !== undefined && String(data.code) !== "0" ? data.code : undefined);
   const apiError = data.error ?? data.error_msg ?? data.error_description ?? data.errorMessage ?? apiCode;
   if (!response.ok || apiError) {
     const safeError = typeof apiError === "string" || typeof apiError === "number"
       ? String(apiError)
       : `HTTP_${response.status}`;
     const code = /^[A-Z0-9_.:-]{1,64}$/i.test(safeError) ? safeError.toUpperCase() : `HTTP_${response.status}`;
-    throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_${code}`, `AliExpress token exchange failed (${response.status}).`, finalRequestId, finalTraceId);
+    throw new AliExpressIntegrationError(`ALIEXPRESS_TOKEN_${code}`, `AliExpress token exchange failed (${response.status}).`, finalRequestId, finalTraceId, details);
   }
   return tokenCredentials(data, Date.now());
 }
