@@ -466,13 +466,19 @@ export async function createGlobalProduct(form: FormData) {
         const providerVariant = verifiedCjVariants?.get(sourceVariantId);
         const verifiedAliExpressVariant = verifiedAliExpressVariants.get(sourceVariantId);
         if (isCjApiImport && (!providerVariant || (providerVariant.pid && String(providerVariant.pid) !== externalProductId))) throw new Error("INVALID_CJ_SOURCE_VARIANT");
-        if (isAliExpressApiImport && (!verifiedAliExpressVariant || (verifiedAliExpressVariant.price && Math.abs(Number(verifiedAliExpressVariant.price) - Number(row.supplierCost ?? row.supplier_cost)) > 0.0001))) throw new Error("INVALID_ALIEXPRESS_SOURCE_VARIANT");
+        if (isAliExpressApiImport && (!verifiedAliExpressVariant
+          || verifiedAliExpressVariant.price === null
+          || !Number.isFinite(Number(verifiedAliExpressVariant.price))
+          || Math.abs(Number(verifiedAliExpressVariant.price) - Number(row.supplierCost ?? row.supplier_cost)) > 0.0001)) {
+          throw new Error("INVALID_ALIEXPRESS_SOURCE_VARIANT");
+        }
         const variantCost = isCjApiImport
           ? decimal(String(providerVariant?.variantSellPrice ?? ""), "CJ_VARIANT_COST")
           : isAliExpressApiImport
-            ? decimal(String(verifiedAliExpressVariant?.price ?? supplierCost), "ALIEXPRESS_VARIANT_COST")
+            ? decimal(String(verifiedAliExpressVariant?.price ?? ""), "ALIEXPRESS_VARIANT_COST")
           : String(row.supplierCost ?? row.supplier_cost ?? supplierCost);
         const variantShipping = String(row.shippingCost ?? row.shipping_cost ?? internationalShipping);
+        const shippingQuoteCode = String(row.shippingQuoteCode ?? row.shipping_quote_code ?? "").trim();
         const variantFx = String(row.fxRate ?? row.fx_rate ?? fxRate);
         const variantFees = String(row.knownFees ?? row.known_fees ?? knownFees);
         const variantHasMargin = row.marginPercent !== undefined || row.margin_percent !== undefined;
@@ -486,28 +492,37 @@ export async function createGlobalProduct(form: FormData) {
         const result = calculateGlobalSellingPrice({ supplierProductCost: profitAdjustedVariantCost, internationalShipping: variantShipping, exchangeRateToEgp: variantFx, otherCostsEgp: variantFees }, variantRule);
         const submittedStock = Number(row.stockQuantity ?? row.stock_quantity ?? stock);
         if (!Number.isInteger(submittedStock) || submittedStock < 0) throw new Error("INVALID_VARIANTS");
-        if (isAliExpressApiImport && verifiedAliExpressVariant?.stock !== null && verifiedAliExpressVariant?.stock !== undefined && submittedStock !== verifiedAliExpressVariant.stock) throw new Error("INVALID_ALIEXPRESS_SOURCE_VARIANT");
+        if (isAliExpressApiImport && (verifiedAliExpressVariant?.stock === null || verifiedAliExpressVariant?.stock === undefined || submittedStock !== verifiedAliExpressVariant.stock)) throw new Error("INVALID_ALIEXPRESS_SOURCE_VARIANT");
+        const verifiedAliExpressShipping = verifiedAliExpressVariant?.shippingOptions?.find(option => option.code === shippingQuoteCode);
+        if (isAliExpressApiImport && submittedStock > 0
+          && (!verifiedAliExpressShipping
+            || verifiedAliExpressShipping.currency !== currency
+            || Math.abs(Number(verifiedAliExpressShipping.shippingCost) - Number(variantShipping)) > 0.0001)) {
+          throw new Error("ALIEXPRESS_SHIPPING_QUOTE_CHANGED");
+        }
         const quoteProof = row.shippingQuoteProof;
         const quoteRecord = quoteProof && typeof quoteProof === "object" && !Array.isArray(quoteProof) ? quoteProof as Record<string, unknown> : null;
         const sourceWarehouseId = String(row.sourceWarehouseId ?? row.source_warehouse_id ?? "").trim().slice(0, 40);
         const sourceWarehouseCountry = String(row.sourceWarehouseCountry ?? row.source_warehouse_country ?? "").trim().toUpperCase();
-        const quoteVerified = isCjApiImport && quoteProof !== null && quoteProof !== undefined
+        const cjQuoteVerified = isCjApiImport && quoteProof !== null && quoteProof !== undefined
           ? verifyCjShippingQuote(quoteProof, { variantId: sourceVariantId, warehouseId: sourceWarehouseId, costUsd: variantShipping })
           : false;
-        const variantStock = isCjApiImport ? (quoteVerified ? Number(quoteRecord?.stockQuantity) : 0) : isAliExpressApiImport ? verifiedAliExpressVariant?.stock ?? 0 : submittedStock;
-        if (isCjApiImport && submittedStock > 0 && (!quoteVerified || !sourceWarehouseId || quoteRecord?.originCountry !== sourceWarehouseCountry || quoteRecord?.warehouseName == null)) throw new Error("INVALID_CJ_SHIPPING_QUOTE");
+        const variantStock = isCjApiImport ? (cjQuoteVerified ? Number(quoteRecord?.stockQuantity) : 0) : isAliExpressApiImport ? verifiedAliExpressVariant?.stock ?? 0 : submittedStock;
+        const quoteVerified = isAliExpressApiImport ? Boolean(verifiedAliExpressShipping && submittedStock > 0) : cjQuoteVerified;
+        if (isCjApiImport && submittedStock > 0 && (!cjQuoteVerified || !sourceWarehouseId || quoteRecord?.originCountry !== sourceWarehouseCountry || quoteRecord?.warehouseName == null)) throw new Error("INVALID_CJ_SHIPPING_QUOTE");
         return {
           name: { ar: variantName, en: String(row.nameEn ?? row.name_en ?? variantName).trim().slice(0, 120) },
           source_variant_id: sourceVariantId || null,
           source_warehouse_id: sourceWarehouseId || null,
           source_warehouse_country: sourceWarehouseCountry || null,
           sku: String(providerVariant?.variantSku ?? row.sku ?? "").trim().slice(0, 80) || null,
-          sale_price: result.sellingPriceEgp, stock_quantity: variantStock, is_available: row.isAvailable !== false,
+          sale_price: result.sellingPriceEgp, stock_quantity: variantStock, is_available: variantStock > 0 && row.isAvailable !== false,
           source_cost_snapshot: {
             supplier_cost: profitAdjustedVariantCost, shipping: variantShipping, fx_rate: variantFx, known_fees: variantFees,
             landed_cost: result.landedCostEgp, sale_price: result.sellingPriceEgp, source_index: index,
             shipping_quote_verified: quoteVerified,
-            shipping_quote_method: quoteVerified ? String(quoteRecord?.method ?? "").trim().slice(0, 120) || null : null,
+            shipping_quote_code: isAliExpressApiImport ? shippingQuoteCode || null : null,
+            shipping_quote_method: isAliExpressApiImport ? verifiedAliExpressShipping?.method ?? (quoteVerified ? String(quoteRecord?.method ?? "").trim().slice(0, 120) || null : null) : null,
             shipping_quote_origin: quoteVerified ? String(quoteRecord?.originCountry ?? "") : null,
             warehouse_id: sourceWarehouseId || null,
             warehouse_country: sourceWarehouseCountry || null,
@@ -517,7 +532,16 @@ export async function createGlobalProduct(form: FormData) {
       });
     }
     if (isAliExpressApiImport && verifiedAliExpressProduct?.variants.length && variants.length !== verifiedAliExpressProduct.variants.length) throw new Error("ALIEXPRESS_SOURCE_VARIANTS_CHANGED");
-    if (isAliExpressApiImport && !variants.length && verifiedAliExpressProduct?.stock !== null && verifiedAliExpressProduct?.stock !== undefined && stock !== verifiedAliExpressProduct.stock) throw new Error("ALIEXPRESS_SOURCE_STOCK_CHANGED");
+    if (isAliExpressApiImport && !variants.length) {
+      if (verifiedAliExpressProduct?.stock === null || verifiedAliExpressProduct?.stock === undefined || stock !== verifiedAliExpressProduct.stock) throw new Error("ALIEXPRESS_SOURCE_STOCK_CHANGED");
+      const shippingQuoteCode = text(form, "shipping_quote_code", 120);
+      const verifiedShipping = verifiedAliExpressProduct.shippingOptions?.find(option => option.code === shippingQuoteCode);
+      if (stock > 0 && (!verifiedShipping
+        || verifiedShipping.currency !== currency
+        || Math.abs(Number(verifiedShipping.shippingCost) - Number(internationalShipping)) > 0.0001)) {
+        throw new Error("ALIEXPRESS_SHIPPING_QUOTE_CHANGED");
+      }
+    }
     const lowestVariant = variants.length ? variants.reduce((min, row) => Number(row.sale_price) < Number(min.sale_price) ? row : min, variants[0]) : null;
     const baseVariantCost = lowestVariant?.source_cost_snapshot as Record<string, unknown> | undefined;
     const baseSale = lowestVariant ? String(lowestVariant.sale_price) : price.sellingPriceEgp;

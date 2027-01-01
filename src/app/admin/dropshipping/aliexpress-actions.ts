@@ -6,10 +6,12 @@ import { fileTypeFromBuffer } from "file-type";
 import { requireAdminPermission } from "@/lib/auth";
 import { decryptProviderSecret } from "@/lib/dropshipping/secret-vault";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getAliExpressProduct, searchAliExpressProducts } from "@/lib/integrations/aliexpress/products";
-import { normalizeAliExpressProduct, normalizeAliExpressProducts, type AliExpressProduct } from "@/lib/integrations/aliexpress/normalize";
+import { getAliExpressFreightOptions, getAliExpressProduct, searchAliExpressProducts } from "@/lib/integrations/aliexpress/products";
+import { normalizeAliExpressProduct, normalizeAliExpressProducts, normalizeAliExpressShippingOptions, type AliExpressProduct } from "@/lib/integrations/aliexpress/normalize";
 import { refreshStoredAliExpressAccount } from "@/lib/integrations/aliexpress/token-manager";
 import { readAliExpressStoredCredentials } from "@/lib/integrations/aliexpress/vault";
+import { safeAliExpressErrorCode } from "@/lib/integrations/aliexpress/errors";
+import { isAliExpressProductSort, type AliExpressProductSort } from "@/lib/integrations/aliexpress/schemas";
 import type { AliExpressCredentials } from "@/lib/integrations/aliexpress/types";
 import { ProductTranslationError, translateProductContent, type TranslationOutput } from "@/lib/integrations/translation/deepl";
 
@@ -44,16 +46,31 @@ function safeErrorMessage(error: unknown) {
   if (code === "ALIEXPRESS_OAUTH_REQUIRED" || code === "ALIEXPRESS_ACCESS_TOKEN_MISSING") return "أكمل تفويض AliExpress من مركز التكاملات أولًا.";
   if (code === "ALIEXPRESS_REFRESH_TOKEN_MISSING") return "انتهت صلاحية AliExpress. أعد تفويض الحساب ثم حاول مجددًا.";
   if (code.startsWith("ALIEXPRESS_CREDENTIAL") || code === "ALIEXPRESS_SERVICE_UNAVAILABLE") return "تعذر قراءة بيانات AliExpress المشفرة. تحقق من إعدادات الخادم.";
+  if (code === "ALIEXPRESS_API_NETWORK_ERROR") return "تعذر الاتصال بخادم AliExpress. تحقق من اتصال الخادم ثم أعد المحاولة.";
+  if (code === "ALIEXPRESS_API_RESPONSE_INVALID") return "أعاد AliExpress استجابة غير قابلة للقراءة.";
+  if (code === "ALIEXPRESS_API_BASE_URL_INVALID") return "عنوان واجهة AliExpress غير صالح في إعدادات الخادم.";
+  if (/^ALIEXPRESS_API_HTTP_[1-5]\d\d$/.test(code)) return `رفض خادم AliExpress الطلب (HTTP ${code.slice(-3)}).`;
+  if (code.startsWith("ALIEXPRESS_API_PROVIDER_ERROR_")) return `رفض AliExpress طلب البحث (رمز المزود: ${code.slice("ALIEXPRESS_API_PROVIDER_ERROR_".length)}).`;
   return "تعذر الوصول إلى واجهة AliExpress. تحقق من صلاحيات التطبيق وطرق API المعتمدة ثم أعد المحاولة.";
 }
 
-export async function searchAliExpressCatalog(keyword: string, page = 1): Promise<{ ok: boolean; message: string; products?: AliExpressProduct[]; total?: number }> {
+export async function searchAliExpressCatalog(
+  keyword: string,
+  page = 1,
+  sortBy: AliExpressProductSort = "orders,desc",
+): Promise<{ ok: boolean; message: string; products?: AliExpressProduct[]; total?: number }> {
   await requireAdminPermission("catalog.manage", "/admin/dropshipping/products/new");
   const query = String(keyword ?? "").trim().slice(0, 200);
-  if (query.length < 2 || !Number.isInteger(page) || page < 1 || page > 1000) return { ok: false, message: "أدخل عبارة بحث من حرفين على الأقل ورقم صفحة صالحًا." };
+  if (query.length < 2 || !Number.isInteger(page) || page < 1 || page > 1000 || !isAliExpressProductSort(sortBy)) {
+    return { ok: false, message: "أدخل عبارة بحث صالحة ورقم صفحة وترتيب نتائج صالحًا." };
+  }
+  const diagnosticId = randomUUID();
+  let stage: "session" | "provider_request" | "normalization" = "session";
   try {
     const { token } = await getAliExpressSession();
-    const response = await searchAliExpressProducts(token, query, page, 20);
+    stage = "provider_request";
+    const response = await searchAliExpressProducts(token, query, page, 20, sortBy, diagnosticId);
+    stage = "normalization";
     const products = normalizeAliExpressProducts(response);
     return {
       ok: true,
@@ -62,7 +79,9 @@ export async function searchAliExpressCatalog(keyword: string, page = 1): Promis
       total: products.length,
     };
   } catch (error) {
-    return { ok: false, message: safeErrorMessage(error) };
+    const errorCode = safeAliExpressErrorCode(error);
+    console.error("matjark_aliexpress_product_search_failed", JSON.stringify({ diagnosticId, stage, errorCode }));
+    return { ok: false, message: `${safeErrorMessage(error)} (رمز: ${errorCode}، مرجع: ${diagnosticId})` };
   }
 }
 
@@ -74,9 +93,33 @@ export async function loadAliExpressProductDetail(productId: string): Promise<{ 
     const { token } = await getAliExpressSession();
     const response = await getAliExpressProduct(token, id);
     const product = normalizeAliExpressProduct(response, id);
-    return product
-      ? { ok: true, message: "جلبت تفاصيل المنتج المتاحة من AliExpress.", product }
-      : { ok: false, message: "لم تُرجع واجهة التفاصيل المنتج المطلوب أو حقوله الأساسية." };
+    if (!product) return { ok: false, message: "لم تُرجع واجهة التفاصيل المنتج المطلوب أو حقوله الأساسية." };
+    if (product.variants.length) {
+      const variants = [];
+      for (let index = 0; index < product.variants.length; index += 4) {
+        const batch = await Promise.all(product.variants.slice(index, index + 4).map(async variant => {
+          if (variant.stock === 0) return { ...variant, shippingOptions: [] };
+          const freight = await getAliExpressFreightOptions(token, id, variant.id);
+          const shippingOptions = normalizeAliExpressShippingOptions(freight);
+          const quotedStocks = shippingOptions.flatMap(option => option.availableStock === null ? [] : [option.availableStock]);
+          return {
+            ...variant,
+            stock: variant.stock ?? (quotedStocks.length ? Math.max(...quotedStocks) : null),
+            shippingOptions,
+          };
+        }));
+        variants.push(...batch);
+      }
+      return { ok: true, message: "جلبت السعر والمخزون وخيارات الشحن المتاحة من AliExpress.", product: { ...product, variants } };
+    }
+    const freight = await getAliExpressFreightOptions(token, id);
+    const shippingOptions = normalizeAliExpressShippingOptions(freight);
+    const quotedStocks = shippingOptions.flatMap(option => option.availableStock === null ? [] : [option.availableStock]);
+    return {
+      ok: true,
+      message: "جلبت السعر والمخزون وخيارات الشحن المتاحة من AliExpress.",
+      product: { ...product, stock: product.stock ?? (quotedStocks.length ? Math.max(...quotedStocks) : null), shippingOptions },
+    };
   } catch (error) {
     return { ok: false, message: safeErrorMessage(error) };
   }

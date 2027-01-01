@@ -15,8 +15,22 @@ import {
   type AliExpressOAuthConfig,
 } from "../src/lib/integrations/aliexpress/auth";
 import { signAliExpressParams, signAliExpressSystemParams } from "../src/lib/integrations/aliexpress/signature";
-import { positiveInteger, requiredString } from "../src/lib/integrations/aliexpress/schemas";
-import { normalizeAliExpressProduct, normalizeAliExpressProducts } from "../src/lib/integrations/aliexpress/normalize";
+import {
+  aliExpressFreightQueryParameters,
+  aliExpressProductDetailParameters,
+  aliExpressProductSearchParameters,
+  ALIEXPRESS_PRODUCT_SORTS,
+  positiveInteger,
+  requiredString,
+} from "../src/lib/integrations/aliexpress/schemas";
+import {
+  inspectAliExpressProductResponse,
+  normalizeAliExpressProduct,
+  normalizeAliExpressProducts,
+  normalizeAliExpressShippingOptions,
+} from "../src/lib/integrations/aliexpress/normalize";
+import { buildAliExpressSignedParams } from "../src/lib/integrations/aliexpress/request-params";
+import { AliExpressIntegrationError, safeAliExpressErrorCode } from "../src/lib/integrations/aliexpress/errors";
 import { encryptProviderSecret, decryptProviderSecret } from "../src/lib/dropshipping/secret-vault";
 
 const oauthConfig: AliExpressOAuthConfig = {
@@ -341,6 +355,69 @@ test("AliExpress API input schemas reject blank values and non-positive paginati
   assert.equal(positiveInteger(20, "pageSize"), 20);
 });
 
+test("AliExpress product search uses the API parameter names and validates pagination", () => {
+  assert.deepEqual(aliExpressProductSearchParameters(" desk lamp ", 2, 20), {
+    keyWord: "desk lamp",
+    local: "en_US",
+    countryCode: "EG",
+    currency: "EGP",
+    sortBy: "orders,desc",
+    pageIndex: 2,
+    pageSize: 20,
+  });
+  assert.throws(() => aliExpressProductSearchParameters(" ", 1, 20), /ALIEXPRESS_INPUT_INVALID_KEYWORDS/);
+  assert.throws(() => aliExpressProductSearchParameters("lamp", 0, 20), /ALIEXPRESS_INPUT_INVALID_PAGE/);
+  for (const sortBy of ALIEXPRESS_PRODUCT_SORTS) {
+    assert.equal(aliExpressProductSearchParameters("phone", 1, 20, {
+      locale: "en_US",
+      countryCode: "EG",
+      currency: "EGP",
+      sortBy,
+    }).sortBy, sortBy);
+  }
+  assert.throws(() => aliExpressProductSearchParameters("phone", 1, 20, {
+    locale: "en_US",
+    countryCode: "EG",
+    currency: "EGP",
+    sortBy: "unsupported",
+  }), /ALIEXPRESS_INPUT_INVALID_SORTBY/);
+});
+
+test("AliExpress final signed search request matches the current IOP API contract", () => {
+  const params = aliExpressProductSearchParameters("phone", 1, 20, {
+    locale: "en_US",
+    countryCode: "EG",
+    currency: "EGP",
+    sortBy: "min_price,asc",
+  });
+  const signed = buildAliExpressSignedParams({
+    appKey: "fixture-app-key",
+    appSecret: "fixture-app-secret",
+    methodName: "aliexpress.ds.text.search",
+    accessToken: "fixture-access-token",
+    timestamp: "1798848000000",
+    parameters: params,
+  });
+  const { sign, ...unsigned } = signed;
+  const url = new URL("https://api-sg.aliexpress.com/sync");
+  for (const [key, value] of Object.entries(signed)) url.searchParams.set(key, value);
+  assert.equal(url.searchParams.get("method"), "aliexpress.ds.text.search");
+  assert.equal(url.searchParams.get("keyWord"), "phone");
+  assert.equal(url.searchParams.get("local"), "en_US");
+  assert.equal(url.searchParams.get("countryCode"), "EG");
+  assert.equal(url.searchParams.get("currency"), "EGP");
+  assert.equal(url.searchParams.get("sortBy"), "min_price,asc");
+  assert.equal(url.searchParams.get("pageIndex"), "1");
+  assert.equal(url.searchParams.get("pageSize"), "20");
+  assert.equal(url.searchParams.get("sign_method"), "sha256");
+  assert.equal(url.searchParams.get("simplify"), "true");
+  assert.equal(url.searchParams.has("key_words"), false);
+  assert.equal(url.searchParams.has("page_no"), false);
+  assert.equal(url.searchParams.has("keywords"), false);
+  assert.equal(url.searchParams.has("page"), false);
+  assert.equal(sign, signAliExpressParams(unsigned, "fixture-app-secret", "hmac-sha256"));
+});
+
 test("AliExpress product responses normalize nested search results and optional fields", () => {
   const products = normalizeAliExpressProducts({ aliexpress_ds_product_search_response: { resp_result: { result: {
     products: { product: [
@@ -354,6 +431,72 @@ test("AliExpress product responses normalize nested search results and optional 
   assert.deepEqual(products[0].images, ["https://ae-pic.example/item.jpg"]);
   assert.equal("access_token" in products[0].raw, false);
   assert.equal(products[0].stock, null);
+});
+
+test("AliExpress search response diagnostics report count and first-item shape without values", () => {
+  const summary = inspectAliExpressProductResponse({ result: { products: { product: [
+    { product_id: "one", product_title: "Private title", product_main_image_url: "https://example.test/one.jpg", access_token: "must-not-be-logged" },
+    { product_id: "two", product_title: "Another title" },
+  ] } } });
+  assert.equal(summary.resultCount, 2);
+  assert.deepEqual(summary.firstResultShape, {
+    product_id: "string",
+    product_title: "string",
+    product_main_image_url: "string",
+    access_token: "string",
+  });
+  assert.equal(summary.providerErrorCode, null);
+  assert.equal(JSON.stringify(summary).includes("Private title"), false);
+  assert.equal(JSON.stringify(summary).includes("must-not-be-logged"), false);
+});
+
+test("AliExpress text search response maps documented data.products fields", () => {
+  const response = {
+    msg: "message",
+    code: "0",
+    data: {
+      pageIndex: "1",
+      pageSize: "20",
+      totalCount: "2",
+      products: [
+        {
+          itemId: "100500123",
+          title: "Phone case",
+          itemMainPic: "https://ae-pic.example/case.jpg",
+          itemUrl: "https://www.aliexpress.com/item/100500123.html",
+          targetSalePrice: "12.45",
+          salePriceCurrency: "EGP",
+          accessToken: "do-not-retain",
+        },
+        { itemId: "100500456", title: "Phone stand" },
+      ],
+    },
+  };
+  const products = normalizeAliExpressProducts(response);
+  assert.equal(products.length, 2);
+  assert.equal(products[0].id, "100500123");
+  assert.equal(products[0].name, "Phone case");
+  assert.equal(products[0].price, "12.45");
+  assert.equal(products[0].currency, "EGP");
+  assert.deepEqual(products[0].images, ["https://ae-pic.example/case.jpg"]);
+  assert.equal(products[0].url, "https://www.aliexpress.com/item/100500123.html");
+  assert.equal("accessToken" in products[0].raw, false);
+  assert.equal(inspectAliExpressProductResponse(response).resultCount, 2);
+});
+
+test("AliExpress HTTP 200 provider errors are distinguished from empty product results", () => {
+  const summary = inspectAliExpressProductResponse({
+    error_response: { code: "InvalidSession", msg: "private diagnostic value" },
+  });
+  assert.equal(summary.resultCount, 0);
+  assert.equal(summary.firstResultShape, null);
+  assert.equal(summary.providerErrorCode, "InvalidSession");
+  assert.equal(JSON.stringify(summary).includes("private diagnostic value"), false);
+});
+
+test("AliExpress search diagnostics expose safe error codes, never arbitrary error text", () => {
+  assert.equal(safeAliExpressErrorCode(new AliExpressIntegrationError("ALIEXPRESS_API_HTTP_503")), "ALIEXPRESS_API_HTTP_503");
+  assert.equal(safeAliExpressErrorCode(new Error("network failed with token=private-value")), "ALIEXPRESS_SEARCH_FAILED");
 });
 
 test("AliExpress product detail normalizes variants and matches the requested supplier ID", () => {
@@ -384,6 +527,85 @@ test("AliExpress product detail keeps structured source specifications available
     { name: "Material", value: "Aluminum" },
     { name: "Weight", value: "250 g" },
   ]);
+});
+
+test("AliExpress official product detail maps nested price, stock, SKU and image fields", () => {
+  const product = normalizeAliExpressProduct({
+    code: "0",
+    result: {
+      ae_item_sku_info_dtos: [
+        { sku_id: "sku-a", sku_attr: "Blue", sku_price: "3.94", channel_discount_price: "2.99", currency_code: "EGP", sku_available_stock: "57" },
+        { sku_id: "sku-b", sku_attr: "Red", sku_price: "4.20", channel_discount_price: "3.50", currency_code: "EGP", sku_available_stock: "0" },
+      ],
+      ae_multimedia_info_dto: { image_urls: "https://ae-pic.example/a.jpg;https://ae-pic.example/b.jpg" },
+      ae_item_base_info_dto: {
+        product_id: "12345",
+        subject: "Example glasses",
+        detail: "<p>Official product detail</p>",
+        currency_code: "EGP",
+        category_id: "33902",
+      },
+      logistics_info_dto: { ship_to_country: "EG" },
+    },
+  }, "12345");
+  assert.equal(product?.name, "Example glasses");
+  assert.equal(product?.description, "<p>Official product detail</p>");
+  assert.equal(product?.price, "2.99");
+  assert.equal(product?.currency, "EGP");
+  assert.equal(product?.stock, 57);
+  assert.deepEqual(product?.images, ["https://ae-pic.example/a.jpg", "https://ae-pic.example/b.jpg"]);
+  assert.equal(product?.variants[0].stock, 57);
+  assert.equal(product?.variants[0].price, "2.99");
+  assert.equal(product?.variants[1].stock, 0);
+});
+
+test("AliExpress freight API parameters and delivery options preserve official cost and currency", () => {
+  assert.deepEqual(aliExpressProductDetailParameters("12345", {
+    shipToCountry: "eg", currency: "egp", language: "en",
+  }), {
+    ship_to_country: "EG",
+    product_id: "12345",
+    target_currency: "EGP",
+    target_language: "en",
+  });
+  const query = JSON.parse(aliExpressFreightQueryParameters("12345", "sku-a", {
+    shipToCountry: "EG", currency: "EGP", locale: "en_US",
+  }).queryDeliveryReq);
+  assert.deepEqual(query, {
+    quantity: "1",
+    shipToCountry: "EG",
+    productId: "12345",
+    selectedSkuId: "sku-a",
+    language: "en_US",
+    currency: "EGP",
+    locale: "en_US",
+  });
+  const signedFreightRequest = buildAliExpressSignedParams({
+    appKey: "fixture-app-key",
+    appSecret: "fixture-app-secret",
+    methodName: "aliexpress.ds.freight.query",
+    accessToken: "fixture-access-token",
+    timestamp: "1798848000000",
+    parameters: aliExpressFreightQueryParameters("12345", "sku-a", {
+      shipToCountry: "EG", currency: "EGP", locale: "en_US",
+    }),
+  });
+  const { sign, ...unsigned } = signedFreightRequest;
+  assert.equal(JSON.parse(signedFreightRequest.queryDeliveryReq).selectedSkuId, "sku-a");
+  assert.equal(sign, signAliExpressParams(unsigned, "fixture-app-secret", "hmac-sha256"));
+  const options = normalizeAliExpressShippingOptions({
+    code: "0",
+    result: {
+      delivery_options: [
+        { code: "STANDARD", company: "Standard", shipping_fee_currency: "EGP", shipping_fee_cent: "25.50", available_stock: "57", estimated_delivery_time: "20" },
+        { code: "FREE", company: "Free delivery", shipping_fee_currency: "EGP", shipping_fee_cent: "0", free_shipping: "true", available_stock: "57" },
+      ],
+    },
+  });
+  assert.equal(options[0].code, "FREE");
+  assert.equal(options[1].shippingCost, "25.50");
+  assert.equal(options[1].currency, "EGP");
+  assert.equal(options[1].availableStock, 57);
 });
 
 test("AliExpress token fixtures are encrypted and decrypted without exposing plaintext", () => {

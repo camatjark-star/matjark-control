@@ -1,17 +1,49 @@
 import "server-only";
 import { aliexpressRequest } from "./client";
-import { positiveInteger, requiredString } from "./schemas";
+import {
+  aliExpressFreightQueryParameters,
+  aliExpressProductDetailParameters,
+  aliExpressProductSearchParameters,
+  type AliExpressProductSort,
+} from "./schemas";
 
-export function searchAliExpressProducts(accessToken: string, keywords: string, page = 1, pageSize = 20) {
-  requiredString(keywords, "keywords");
-  positiveInteger(page, "page");
-  positiveInteger(pageSize, "pageSize");
-  const methodName = process.env.ALIEXPRESS_PRODUCTS_SEARCH_METHOD?.trim() || "aliexpress.ds.product.search";
-  return aliexpressRequest(methodName, accessToken, { keywords, page, page_size: pageSize });
+export function searchAliExpressProducts(
+  accessToken: string,
+  keywords: string,
+  page = 1,
+  pageSize = 20,
+  sortBy: AliExpressProductSort = "orders,desc",
+  diagnosticId?: string,
+) {
+  const methodName = "aliexpress.ds.text.search";
+  const parameters = aliExpressProductSearchParameters(keywords, page, pageSize, {
+    locale: process.env.ALIEXPRESS_PRODUCTS_SEARCH_LOCALE?.trim() || "en_US",
+    countryCode: process.env.ALIEXPRESS_PRODUCTS_SHIP_TO_COUNTRY?.trim().toUpperCase() || "EG",
+    currency: process.env.ALIEXPRESS_PRODUCTS_SEARCH_CURRENCY?.trim().toUpperCase() || "EGP",
+    sortBy,
+  });
+  return aliexpressRequest(methodName, accessToken, parameters, diagnosticId);
 }
 
 export function getAliExpressProduct(accessToken: string, productId: string) {
-  requiredString(productId, "productId");
   const methodName = process.env.ALIEXPRESS_PRODUCT_DETAIL_METHOD?.trim() || "aliexpress.ds.product.get";
-  return aliexpressRequest(methodName, accessToken, { product_id: productId });
+  const locale = process.env.ALIEXPRESS_PRODUCTS_SEARCH_LOCALE?.trim() || "en_US";
+  return aliexpressRequest(methodName, accessToken, aliExpressProductDetailParameters(productId, {
+    shipToCountry: process.env.ALIEXPRESS_PRODUCTS_SHIP_TO_COUNTRY?.trim() || "EG",
+    currency: process.env.ALIEXPRESS_PRODUCTS_SEARCH_CURRENCY?.trim() || "EGP",
+    language: locale.split("_")[0],
+  }));
+}
+
+export function getAliExpressFreightOptions(
+  accessToken: string,
+  productId: string,
+  selectedSkuId?: string,
+) {
+  const locale = process.env.ALIEXPRESS_PRODUCTS_SEARCH_LOCALE?.trim() || "en_US";
+  return aliexpressRequest("aliexpress.ds.freight.query", accessToken, aliExpressFreightQueryParameters(productId, selectedSkuId, {
+    shipToCountry: process.env.ALIEXPRESS_PRODUCTS_SHIP_TO_COUNTRY?.trim() || "EG",
+    currency: process.env.ALIEXPRESS_PRODUCTS_SEARCH_CURRENCY?.trim() || "EGP",
+    locale,
+  }));
 }

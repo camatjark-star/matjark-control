@@ -5,17 +5,27 @@ import { createGlobalProduct, recordGlobalProductImportFailure } from "@/app/adm
 import { copyAliExpressProductImages, loadAliExpressProductDetail, searchAliExpressCatalog, translateAliExpressProductContent } from "@/app/admin/dropshipping/aliexpress-actions";
 import { calculateGlobalSellingPrice } from "@/lib/dropshipping/pricing";
 import type { AliExpressProduct } from "@/lib/integrations/aliexpress/normalize";
+import { ALIEXPRESS_PRODUCT_SORTS, type AliExpressProductSort } from "@/lib/integrations/aliexpress/schemas";
 import { Search, Store } from "lucide-react";
 
 type Supplier = { id: string; display_name: string; status: string };
 type Category = { id: string; name: string };
 type ImportList = { id: string; name: string; product_count: number };
 type LocalizedSpecification = { source_name: string; source_value: string; name_ar: string; value_ar: string };
+const productSortLabels: Record<AliExpressProductSort, string> = {
+  "orders,desc": "الأكثر مبيعًا",
+  "min_price,asc": "الأقل سعرًا",
+  "min_price,desc": "الأعلى سعرًا",
+  "orders,asc": "الأقل مبيعًا",
+  "comments,desc": "الأكثر تعليقًا",
+  "comments,asc": "الأقل تعليقًا",
+};
 
 export function AliExpressProductImport({ suppliers, categories, lists, initialListId = "", initialProductId = "" }: { suppliers: Supplier[]; categories: Category[]; lists: ImportList[]; initialListId?: string; initialProductId?: string }) {
   const activeSuppliers = suppliers.filter(supplier => supplier.status === "active");
   const [supplierId, setSupplierId] = useState("");
   const [keyword, setKeyword] = useState(initialProductId);
+  const [sortBy, setSortBy] = useState<AliExpressProductSort>("orders,desc");
   const [results, setResults] = useState<AliExpressProduct[]>([]);
   const [detail, setDetail] = useState<AliExpressProduct | null>(null);
   const [images, setImages] = useState<string[]>([]);
@@ -31,13 +41,19 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
   const [fxRate, setFxRate] = useState("");
   const [supplierCurrency, setSupplierCurrency] = useState("");
   const [margin, setMargin] = useState("25");
-  const [shippingCost, setShippingCost] = useState("0");
   const [otherCosts, setOtherCosts] = useState("0");
   const [message, setMessage] = useState("");
   const [busy, startTransition] = useTransition();
   const [page, setPage] = useState(1);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
 
+  const previewVariant = detail?.variants
+    .filter(variant => variant.stock === null || variant.stock > 0)
+    .sort((left, right) => Number(left.price ?? detail.price) - Number(right.price ?? detail.price))
+    .find(variant => variant.price === detail?.price);
+  const shippingCost = detail?.variants.length
+    ? previewVariant?.shippingOptions?.[0]?.shippingCost ?? ""
+    : detail?.shippingOptions?.[0]?.shippingCost ?? "";
   const preview = (() => {
     if (!detail?.price || !fxRate || !Number.isFinite(Number(detail.price)) || Number(detail.price) <= 0) return null;
     try {
@@ -56,10 +72,10 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
       && variantNames.every(variant => hasArabicText(variant.nameAr))
       && specifications.every(specification => hasArabicText(specification.name_ar) && hasArabicText(specification.value_ar)));
 
-  async function search(nextPage = 1) {
+  async function search(nextPage = 1, nextSortBy = sortBy) {
     setMessage("");
     startTransition(() => { void (async () => {
-      const result = await searchAliExpressCatalog(keyword, nextPage);
+      const result = await searchAliExpressCatalog(keyword, nextPage, nextSortBy);
       setMessage(result.message);
       setResults(result.products ?? []);
       setSelectedProductIds([]);
@@ -84,6 +100,7 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
       setNameAr(result.product.name);
       setDescriptionAr(result.product.description);
       setSupplierCurrency(result.product.currency);
+      if (result.product.currency === "EGP") setFxRate("1");
       setImages([]);
       setVariantNames(result.product.variants.map(variant => ({ id: variant.id, sourceName: variant.name, nameAr: variant.name })));
       setSpecifications(result.product.specifications.map(specification => ({ source_name: specification.name, source_value: specification.value, name_ar: specification.name, value_ar: specification.value })));
@@ -125,8 +142,17 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
   }
 
   async function importProduct() {
-    if (!detail || !supplierId || !categoryId || !images.length || !preview || !/^[A-Z]{3}$/.test(supplierCurrency)) {
-      setMessage("أكمل المورد والتصنيف وسعر التحويل والصور والسعر قبل حفظ المنتج.");
+    const hasShippingQuotes = detail?.variants.length
+      ? detail.variants.filter(variant => (variant.stock ?? 0) > 0).every(variant => Boolean(variant.shippingOptions?.length))
+      : Boolean(detail?.shippingOptions?.length);
+    const hasKnownStock = detail?.variants.length
+      ? detail.variants.every(variant => variant.stock !== null)
+      : detail?.stock !== null;
+    const hasKnownPrices = detail?.variants.length
+      ? detail.variants.every(variant => variant.price !== null && Number(variant.price) > 0)
+      : Boolean(detail?.price && Number(detail.price) > 0);
+    if (!detail || !supplierId || !categoryId || !images.length || !preview || !hasShippingQuotes || !hasKnownStock || !hasKnownPrices || !/^[A-Z]{3}$/.test(supplierCurrency)) {
+      setMessage("تعذر التحقق من سعر كل خيار أو المخزون أو عرض الشحن؛ لا يمكن حفظ المنتج قبل توفر بيانات المورد المؤكدة.");
       return;
     }
     const variants = detail.variants.map(variant => ({
@@ -135,6 +161,8 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
       nameEn: variant.name,
       sku: variant.sku,
       supplierCost: variant.price ?? detail.price,
+      shippingCost: variant.shippingOptions?.[0]?.shippingCost ?? "0",
+      shippingQuoteCode: variant.shippingOptions?.[0]?.code ?? "",
       stockQuantity: variant.stock ?? 0,
       isAvailable: (variant.stock ?? 0) > 0,
     }));
@@ -160,6 +188,7 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
     data.set("supplier_currency", supplierCurrency);
     data.set("supplier_cost", detail.price ?? "");
     data.set("international_shipping_cost", shippingCost);
+    data.set("shipping_quote_code", detail.variants.length ? previewVariant?.shippingOptions?.[0]?.code ?? "" : detail.shippingOptions?.[0]?.code ?? "");
     data.set("fx_rate", fxRate);
     data.set("known_fees", otherCosts);
     data.set("margin_percent", margin);
@@ -189,8 +218,8 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
 
   async function importSelectedProducts() {
     const selected = results.filter(product => selectedProductIds.includes(product.id));
-    if (!selected.length || !supplierId || !listId || !categoryId || !fxRate) {
-      setMessage("اختر منتجات وموردًا وقائمة وتصنيفًا وسعر صرف قبل بدء الدفعة.");
+    if (!selected.length || !supplierId || !listId || !categoryId) {
+      setMessage("اختر منتجات وموردًا وقائمة وتصنيفًا قبل بدء الدفعة.");
       return;
     }
     startTransition(() => { void (async () => {
@@ -214,9 +243,21 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
             failures.push(`${searchProduct.id}: ${detailResult.message}`);
             continue;
           }
+          if ((product.variants.length && product.variants.some(variant => variant.price === null || Number(variant.price) <= 0 || variant.stock === null || (variant.stock > 0 && !variant.shippingOptions?.length)))
+            || (!product.variants.length && (product.stock === null || (product.stock > 0 && !product.shippingOptions?.length)))) {
+            await recordFailure(product.id, "ALIEXPRESS_PRICE_STOCK_OR_SHIPPING_UNVERIFIED");
+            failures.push(`${product.id}: لم يكتمل التحقق من المخزون أو عرض الشحن؛ لم يُستورد المنتج.`);
+            continue;
+          }
           if (!product.currency || !product.price || Number(product.price) <= 0) {
             await recordFailure(product.id, "ALIEXPRESS_PRODUCT_PRICE_INVALID");
             failures.push(`${product.id}: سعر المورد أو العملة غير متاحين؛ افتح التفاصيل وأكملها يدويًا.`);
+            continue;
+          }
+          const productFxRate = product.currency === "EGP" ? "1" : fxRate;
+          if (!productFxRate) {
+            await recordFailure(product.id, "ALIEXPRESS_EXCHANGE_RATE_MISSING");
+            failures.push(`${product.id}: أدخل سعر صرف ${product.currency} إلى EGP قبل الاستيراد.`);
             continue;
           }
           let translated: Awaited<ReturnType<typeof translateAliExpressProductContent>> = { ok: false, message: "لم تتوفر ترجمة آلية." };
@@ -234,11 +275,22 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
             failures.push(`${product.id}: تعذر نسخ أي صورة للمنتج؛ ${copied.message}`);
             continue;
           }
+          const pricedVariant = product.variants
+            .filter(variant => (variant.stock ?? 0) > 0)
+            .sort((left, right) => Number(left.price ?? product.price) - Number(right.price ?? product.price))[0];
+          const productShippingCost = product.variants.length
+            ? pricedVariant?.shippingOptions?.[0]?.shippingCost
+            : product.shippingOptions?.[0]?.shippingCost;
+          if (product.variants.length && !pricedVariant?.shippingOptions?.length || !product.variants.length && product.stock !== 0 && !productShippingCost) {
+            await recordFailure(product.id, "ALIEXPRESS_SHIPPING_QUOTE_MISSING");
+            failures.push(`${product.id}: لم يتوفر عرض شحن مؤكد إلى بلد الوجهة.`);
+            continue;
+          }
           try {
             calculateGlobalSellingPrice({
               supplierProductCost: product.price,
-              internationalShipping: shippingCost,
-              exchangeRateToEgp: fxRate,
+              internationalShipping: productShippingCost ?? "0",
+              exchangeRateToEgp: productFxRate,
               otherCostsEgp: otherCosts,
             }, { scope: "global", percentage: margin });
           } catch {
@@ -263,6 +315,8 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
             nameEn: variant.name,
             sku: variant.sku,
             supplierCost: variant.price ?? product.price,
+            shippingCost: variant.shippingOptions?.[0]?.shippingCost ?? "0",
+            shippingQuoteCode: variant.shippingOptions?.[0]?.code ?? "",
             stockQuantity: variant.stock ?? 0,
             isAvailable: (variant.stock ?? 0) > 0,
           }));
@@ -284,8 +338,9 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
           data.set("source_url", product.url ?? "");
           data.set("supplier_currency", product.currency);
           data.set("supplier_cost", String(product.price));
-          data.set("international_shipping_cost", shippingCost);
-          data.set("fx_rate", fxRate);
+          data.set("international_shipping_cost", productShippingCost ?? "0");
+          data.set("shipping_quote_code", product.variants.length ? pricedVariant?.shippingOptions?.[0]?.code ?? "" : product.shippingOptions?.[0]?.code ?? "");
+          data.set("fx_rate", productFxRate);
           data.set("known_fees", otherCosts);
           data.set("margin_percent", margin);
           data.set("stock_quantity", String(productVariants.length ? productVariants.reduce((sum, variant) => sum + variant.stockQuantity, 0) : product.stock ?? 0));
@@ -327,10 +382,17 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
 
   return <section dir="rtl" className="grid min-w-0 gap-5 rounded-[1.5rem] border border-[#ead8c1] bg-white p-4 shadow-[0_16px_45px_rgba(74,52,30,.05)] sm:p-6">
     <header className="flex flex-col gap-3 border-b border-[var(--line)] pb-5 sm:flex-row sm:items-end sm:justify-between"><div><div className="flex items-center gap-2"><span className="grid h-10 w-10 place-items-center rounded-xl bg-[#fff3e5] text-[var(--brand-orange)]"><Store size={20}/></span><h2 className="text-lg font-black">بحث واستيراد AliExpress</h2></div><p className="mt-2 text-xs leading-5 text-[var(--muted)]">يتم جلب بيانات المورد من API الخادمي وحفظ المنتج للمراجعة دون نشره تلقائيًا.</p></div></header>
-    <div className="grid min-w-0 gap-3 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-3 md:grid-cols-[minmax(10rem,.8fr)_minmax(10rem,.8fr)_minmax(18rem,1.7fr)_auto_auto] md:items-end sm:p-4">
+    <div className="grid min-w-0 gap-3 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-3 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(9rem,.75fr)_minmax(9rem,.75fr)_minmax(14rem,1.4fr)_minmax(10rem,1fr)_auto_auto] 2xl:items-end sm:p-4">
       <label className="grid gap-2 text-xs font-bold">قائمة الاستيراد<select value={listId} onChange={event => setListId(event.target.value)} className="min-h-12 rounded-xl border border-[var(--line)] bg-white px-3"><option value="">اختر قائمة محفوظة</option>{lists.map(list => <option key={list.id} value={list.id}>{list.name} · {list.product_count} منتج</option>)}</select></label>
       <label className="grid gap-2 text-xs font-bold">مورد AliExpress<select value={supplierId} onChange={event => setSupplierId(event.target.value)} className="min-h-12 rounded-xl border border-[var(--line)] bg-white px-3"><option value="">اختر المورد</option>{activeSuppliers.map(supplier => <option key={supplier.id} value={supplier.id}>{supplier.display_name}</option>)}</select></label>
       <label className="grid gap-2 text-xs font-bold">كلمة البحث أو SKU<div className="flex min-h-12 items-center gap-2 rounded-xl border border-[var(--line)] bg-white px-3 focus-within:border-[var(--brand-orange)]"><Search size={17} className="shrink-0 text-[var(--muted)]"/><input value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); if (keyword.trim().length >= 2) void search(); } }} maxLength={200} className="min-h-11 min-w-0 flex-1 border-0 bg-transparent px-1 outline-none" dir="auto" placeholder="مثال: laptop stand"/></div></label>
+      <label className="grid gap-2 text-xs font-bold">ترتيب النتائج<select value={sortBy} onChange={event => {
+        const selected = ALIEXPRESS_PRODUCT_SORTS.find(option => option === event.target.value);
+        if (selected) {
+          setSortBy(selected);
+          if (keyword.trim().length >= 2 && supplierId && listId) void search(1, selected);
+        }
+      }} className="min-h-12 rounded-xl border border-[var(--line)] bg-white px-3">{ALIEXPRESS_PRODUCT_SORTS.map(option => <option key={option} value={option}>{productSortLabels[option]}</option>)}</select></label>
       <button type="button" disabled={busy || !supplierId || !listId || keyword.trim().length < 2} onClick={() => void search()} className="min-h-12 min-w-36 rounded-xl bg-[var(--brand-orange)] px-5 text-sm font-black text-white shadow-sm shadow-orange-100 disabled:opacity-50">{busy ? "جارٍ البحث…" : "عرض المنتجات"}</button>
       <button type="button" disabled={busy || !supplierId || !listId || keyword.trim().length < 2} onClick={() => void openDetail({ id: keyword.trim() } as AliExpressProduct)} className="min-h-12 rounded-xl border border-[var(--line)] bg-white px-3 text-xs font-bold disabled:opacity-50">فتح رقم المنتج</button>
     </div>
@@ -339,10 +401,10 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
       <section className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
         <label className="grid gap-1 text-xs font-bold">تصنيف الدفعة<select value={categoryId} onChange={event => setCategoryId(event.target.value)} className="min-h-10 rounded-lg border border-[var(--line)] px-2"><option value="">اختر تصنيفًا</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
         <label className="grid gap-1 text-xs font-bold">سعر الصرف إلى EGP<input type="number" min="0.00000001" step="0.00000001" value={fxRate} onChange={event => setFxRate(event.target.value)} className="min-h-10 rounded-lg border border-[var(--line)] px-2" dir="ltr"/></label>
-        <label className="grid gap-1 text-xs font-bold">الشحن بعملة المورد<input type="number" min="0" step="0.0001" value={shippingCost} onChange={event => setShippingCost(event.target.value)} className="min-h-10 rounded-lg border border-[var(--line)] px-2" dir="ltr"/></label>
+        <p className="self-center text-xs">الشحن: يُحسب من عروض AliExpress إلى الوجهة المضبوطة.</p>
         <label className="grid gap-1 text-xs font-bold">هامش الربح %<input type="number" min="0" step="0.01" value={margin} onChange={event => setMargin(event.target.value)} className="min-h-10 rounded-lg border border-[var(--line)] px-2" dir="ltr"/></label>
         <label className="grid gap-1 text-xs font-bold">تكاليف أخرى EGP<input type="number" min="0" step="0.01" value={otherCosts} onChange={event => setOtherCosts(event.target.value)} className="min-h-10 rounded-lg border border-[var(--line)] px-2" dir="ltr"/></label>
-        <button type="button" disabled={busy || !selectedProductIds.length || !supplierId || !listId || !categoryId || !fxRate} onClick={() => void importSelectedProducts()} className="min-h-10 self-end rounded-lg bg-[var(--brand-orange)] px-4 text-xs font-bold text-white disabled:opacity-50">استيراد المحدد ({selectedProductIds.length})</button>
+        <button type="button" disabled={busy || !selectedProductIds.length || !supplierId || !listId || !categoryId} onClick={() => void importSelectedProducts()} className="min-h-10 self-end rounded-lg bg-[var(--brand-orange)] px-4 text-xs font-bold text-white disabled:opacity-50">استيراد المحدد ({selectedProductIds.length})</button>
         <p className="self-center text-[10px] leading-5 text-[var(--muted)] lg:col-span-2">تُعالج المنتجات واحدة تلو الأخرى؛ فشل عنصر لا يوقف الدفعة. المنتجات غير المترجمة تُحفظ للمراجعة دون نشر.</p>
       </section>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
@@ -367,15 +429,20 @@ export function AliExpressProductImport({ suppliers, categories, lists, initialL
         <div className="grid content-start gap-2 rounded-lg bg-[var(--surface)] p-3 text-xs">
           <p className="font-bold">{detail.name}</p><p>سعر المورد: <b dir="ltr">{supplierCurrency || "حدد العملة"} {detail.price ?? "غير متاح"}</b></p>
           {!detail.currency ? <label className="grid gap-1 font-bold">عملة المورد<select value={supplierCurrency} onChange={event => setSupplierCurrency(event.target.value)} className="min-h-9 rounded-lg border border-[var(--line)] px-2"><option value="">اختر العملة</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="CNY">CNY</option><option value="GBP">GBP</option></select></label> : null}
-          <label className="grid gap-1 font-bold">تكلفة الشحن بعملة المورد<input type="number" min="0" step="0.0001" value={shippingCost} onChange={event => setShippingCost(event.target.value)} className="min-h-9 rounded-lg border border-[var(--line)] px-2" dir="ltr"/></label>
+          <p>أرخص شحن متاح: <b dir="ltr">{shippingCost ? `${supplierCurrency} ${shippingCost}` : "لا يوجد عرض شحن مؤكد"}</b></p>
           <label className="grid gap-1 font-bold">سعر الصرف إلى EGP<input type="number" min="0.00000001" step="0.00000001" value={fxRate} onChange={event => setFxRate(event.target.value)} className="min-h-9 rounded-lg border border-[var(--line)] px-2" dir="ltr"/></label>
           <label className="grid gap-1 font-bold">تكاليف إضافية بالجنيه<input type="number" min="0" step="0.01" value={otherCosts} onChange={event => setOtherCosts(event.target.value)} className="min-h-9 rounded-lg border border-[var(--line)] px-2" dir="ltr"/></label>
           <label className="grid gap-1 font-bold">هامش الربح %<input type="number" min="0" step="0.01" value={margin} onChange={event => setMargin(event.target.value)} className="min-h-9 rounded-lg border border-[var(--line)] px-2" dir="ltr"/></label>
           <p className="border-t border-[var(--line)] pt-2">التكلفة الواصلة <b>{preview?.landedCostEgp ?? "—"} EGP</b><br/>سعر البيع المقترح <b>{preview?.sellingPriceEgp ?? "—"} EGP</b><br/>الربح المتوقع <b>{preview?.expectedProfitEgp ?? "—"} EGP</b></p>
           <p>الخيارات: {detail.variants.length} · مخزون المصدر المتاح: {detail.variants.length ? detail.variants.reduce((sum, row) => sum + (row.stock ?? 0), 0) : detail.stock ?? "غير متاح"}</p>
+          <p>عروض الشحن المؤكدة: {detail.variants.length ? detail.variants.filter(variant => (variant.stock ?? 0) > 0 && variant.shippingOptions?.length).length : detail.shippingOptions?.length ?? 0}</p>
         </div>
       </div>
-      {variantNames.length ? <section className="grid gap-2 rounded-lg border border-[var(--line)] p-3"><h3 className="text-sm font-black">ترجمة خيارات المنتج</h3>{variantNames.map((variant, index) => <div key={variant.id} className="grid gap-2 rounded-lg bg-[var(--surface)] p-2 sm:grid-cols-2"><p className="self-center text-xs" dir="auto">{variant.sourceName}</p><label className="grid gap-1 text-xs font-bold">الاسم بالعربية<input value={variant.nameAr} onChange={event => setVariantNames(previous => previous.map((item, itemIndex) => itemIndex === index ? { ...item, nameAr: event.target.value.slice(0, 120) } : item))} maxLength={120} className="min-h-9 rounded-lg border border-[var(--line)] bg-white px-2"/></label></div>)}</section> : null}
+      {variantNames.length ? <section className="grid gap-2 rounded-lg border border-[var(--line)] p-3"><h3 className="text-sm font-black">ترجمة خيارات المنتج</h3>{variantNames.map((variant, index) => {
+        const sourceVariant = detail.variants.find(item => item.id === variant.id);
+        const freight = sourceVariant?.shippingOptions?.[0];
+        return <div key={variant.id} className="grid gap-2 rounded-lg bg-[var(--surface)] p-2 sm:grid-cols-2"><div className="self-center text-xs" dir="auto"><p>{variant.sourceName}</p><p className="mt-1 text-[var(--muted)]">{sourceVariant?.price ? `${supplierCurrency} ${sourceVariant.price}` : "السعر غير متاح"} · مخزون {sourceVariant?.stock ?? "غير متاح"} · {freight ? `${freight.method}: ${freight.currency} ${freight.shippingCost}` : "لا يوجد عرض شحن"}</p></div><label className="grid gap-1 text-xs font-bold">الاسم بالعربية<input value={variant.nameAr} onChange={event => setVariantNames(previous => previous.map((item, itemIndex) => itemIndex === index ? { ...item, nameAr: event.target.value.slice(0, 120) } : item))} maxLength={120} className="min-h-9 rounded-lg border border-[var(--line)] bg-white px-2"/></label></div>;
+      })}</section> : null}
       {specifications.length ? <section className="grid gap-2 rounded-lg border border-[var(--line)] p-3"><h3 className="text-sm font-black">ترجمة المواصفات</h3>{specifications.map((specification, index) => <div key={`${specification.source_name}-${index}`} className="grid gap-2 rounded-lg bg-[var(--surface)] p-2 sm:grid-cols-2"><div className="text-xs" dir="auto"><b>{specification.source_name}</b><p>{specification.source_value}</p></div><div className="grid gap-1"><input aria-label={`اسم المواصفة ${index + 1} بالعربية`} value={specification.name_ar} onChange={event => setSpecifications(previous => previous.map((item, itemIndex) => itemIndex === index ? { ...item, name_ar: event.target.value.slice(0, 300) } : item))} className="min-h-9 rounded-lg border border-[var(--line)] bg-white px-2 text-xs"/><input aria-label={`قيمة المواصفة ${index + 1} بالعربية`} value={specification.value_ar} onChange={event => setSpecifications(previous => previous.map((item, itemIndex) => itemIndex === index ? { ...item, value_ar: event.target.value.slice(0, 2000) } : item))} className="min-h-9 rounded-lg border border-[var(--line)] bg-white px-2 text-xs"/></div></div>)}</section> : null}
       {images.length ? <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">{images.map(image => <img key={image} src={image} alt="" className="aspect-square w-full rounded-md border border-[var(--line)] object-contain"/>)}</div> : null}
       <p className={`rounded-lg p-3 text-xs ${translationComplete ? "bg-[#eef5df] text-[#304313]" : "bg-orange-50 text-orange-900"}`}>حالة الترجمة: {translationComplete ? "اكتملت؛ راجع النص قبل النشر." : "تحتاج إلى مراجعة أو إدخال يدوي قبل تجهيز المنتج للنشر."}</p>
