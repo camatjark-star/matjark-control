@@ -4,7 +4,12 @@ export class AliExpressIntegrationError extends Error {
     message?: string,
     public requestId?: string,
     public traceId?: string,
-    public details?: { httpStatus?: number; providerCode?: string; contentType?: string },
+    public details?: {
+      httpStatus?: number;
+      providerCode?: string;
+      providerMessage?: string;
+      contentType?: string;
+    },
   ) {
     super(message || code);
     this.name = "AliExpressIntegrationError";

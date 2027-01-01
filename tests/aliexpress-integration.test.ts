@@ -14,7 +14,7 @@ import {
   safeEqualHex,
   type AliExpressOAuthConfig,
 } from "../src/lib/integrations/aliexpress/auth";
-import { signAliExpressParams } from "../src/lib/integrations/aliexpress/signature";
+import { signAliExpressParams, signAliExpressSystemParams } from "../src/lib/integrations/aliexpress/signature";
 import { positiveInteger, requiredString } from "../src/lib/integrations/aliexpress/schemas";
 import { normalizeAliExpressProduct, normalizeAliExpressProducts } from "../src/lib/integrations/aliexpress/normalize";
 import { encryptProviderSecret, decryptProviderSecret } from "../src/lib/dropshipping/secret-vault";
@@ -66,21 +66,27 @@ test("AliExpress Seller Authorization exchanges code at the signed Open Platform
       account_id: "seller-123",
     });
   });
-  assert.equal(requestUrl, "https://api-sg.aliexpress.com/rest/auth/token/create");
+  const tokenUrl = new URL(requestUrl);
+  assert.equal(tokenUrl.origin + tokenUrl.pathname, "https://api-sg.aliexpress.com/rest/auth/token/create");
   assert.equal(requestInit?.method, "POST");
   assert.match(String(new Headers(requestInit?.headers).get("content-type")), /application\/x-www-form-urlencoded/);
   const form = new URLSearchParams(String(requestInit?.body));
-  const signature = form.get("sign");
-  form.delete("sign");
-  assert.equal(form.get("code"), "single-use-code");
-  assert.equal(form.get("app_key"), oauthConfig.appKey);
-  assert.equal(form.get("sign_method"), "sha256");
-  assert.ok(Number(form.get("timestamp")) > Date.now() - 60_000);
-  assert.ok(Number(form.get("timestamp")) <= Date.now() + 1_000);
-  assert.equal(form.has("client_secret"), false);
-  assert.equal(form.has("redirect_uri"), false);
-  assert.equal(form.has("grant_type"), false);
-  assert.equal(signature, signAliExpressParams(Object.fromEntries(form), oauthConfig.appSecret, "hmac-sha256"));
+  const query = Object.fromEntries(tokenUrl.searchParams);
+  const signature = query.sign;
+  delete query.sign;
+  assert.deepEqual(Object.keys(query).sort(), ["app_key", "sign_method", "timestamp"]);
+  assert.deepEqual(Object.fromEntries(form), { code: "single-use-code" });
+  assert.equal(query.app_key, oauthConfig.appKey);
+  assert.equal(query.sign_method, "sha256");
+  assert.ok(Number(query.timestamp) > Date.now() - 60_000);
+  assert.ok(Number(query.timestamp) <= Date.now() + 1_000);
+  assert.equal("client_secret" in query, false);
+  assert.equal("redirect_uri" in query, false);
+  assert.equal("grant_type" in query, false);
+  assert.equal(signature, signAliExpressSystemParams("/auth/token/create", {
+    ...query,
+    code: "single-use-code",
+  }, oauthConfig.appSecret));
   assert.equal(requestSecretLeaked, false);
   assert.equal(requestInit?.redirect, "manual");
   assert.deepEqual(credentials, {
@@ -92,6 +98,47 @@ test("AliExpress Seller Authorization exchanges code at the signed Open Platform
   });
   assert.ok(Date.parse(credentials.accessTokenExpiresAt) > Date.now());
   assert.ok(Date.parse(credentials.refreshTokenExpiresAt) > Date.now());
+});
+
+test("AliExpress IOP token signature matches the documented system-call test vector", () => {
+  const parameters = {
+    app_key: "12345678",
+    code: "3_500102_JxZ05Ux3cnnSSUm6dCxYg6Q26",
+    sign_method: "sha256",
+    timestamp: "1517820392000",
+  };
+  assert.equal(
+    signAliExpressSystemParams("/auth/token/create", parameters, "helloworld"),
+    "35607762342831B6A417A0DED84B79C05FEFBF116969C48AD6DC00279A9F4D81",
+  );
+});
+
+test("AliExpress system signature rejects an empty secret or missing token parameters", () => {
+  const valid = { app_key: "test-key", code: "test-code", sign_method: "sha256", timestamp: "1" };
+  assert.throws(() => signAliExpressSystemParams("/auth/token/create", valid, ""), /ALIEXPRESS_APP_SECRET_MISSING/);
+  assert.throws(
+    () => signAliExpressSystemParams("/auth/token/create", { ...valid, app_key: "" }, "secret"),
+    /ALIEXPRESS_TOKEN_SIGN_PARAMETERS_MISSING/,
+  );
+  assert.throws(
+    () => signAliExpressSystemParams("/auth/token/create", { app_key: "key", sign_method: "sha256", timestamp: "1" }, "secret"),
+    /ALIEXPRESS_TOKEN_SIGN_PARAMETERS_MISSING/,
+  );
+});
+
+test("AliExpress system signature is independent of parameter order and signs raw values before form encoding", () => {
+  const params = {
+    app_key: "test-key",
+    code: "code +/=",
+    sign_method: "sha256",
+    timestamp: "123",
+  };
+  const reversed = Object.fromEntries(Object.entries(params).reverse());
+  const signature = signAliExpressSystemParams("/auth/token/create", params, "secret");
+  assert.equal(signAliExpressSystemParams("/auth/token/create", reversed, "secret"), signature);
+  const encoded = new URLSearchParams(params);
+  assert.equal(encoded.get("code"), params.code);
+  assert.notEqual(signAliExpressSystemParams("/auth/token/create", { ...params, code: encodeURIComponent(params.code) }, "secret"), signature);
 });
 
 test("AliExpress token endpoint normalizes legacy production and REST-base environment values", () => {
@@ -195,6 +242,21 @@ test("AliExpress expired and replayed authorization codes use the provider error
   );
 });
 
+test("AliExpress IncompleteSignature preserves a sanitized provider message", async () => {
+  await assert.rejects(
+    exchangeAliExpressCodeWithConfig("private-auth-code", oauthConfig, async () => jsonResponse({
+      code: "IncompleteSignature",
+      message: "Bad signature; access_token=private-token",
+      request_id: "fixture-request",
+    })),
+    (error: unknown) => hasIntegrationCode(error, "ALIEXPRESS_TOKEN_INCOMPLETESIGNATURE")
+      && error instanceof Error
+      && "details" in error
+      && (error.details as { providerCode?: string; providerMessage?: string }).providerCode === "IncompleteSignature"
+      && (error.details as { providerMessage?: string }).providerMessage === "Bad signature; access_token=[redacted]",
+  );
+});
+
 test("AliExpress refresh uses the Open Platform refresh endpoint and preserves rotated credentials", async () => {
   assert.equal(
     aliExpressRefreshEndpoint(oauthConfig.tokenUrl),
@@ -218,10 +280,18 @@ test("AliExpress refresh uses the Open Platform refresh endpoint and preserves r
       refresh_expires_in: 86400,
     });
   });
-  assert.equal(requestUrl, "https://api-sg.aliexpress.com/rest/auth/token/refresh");
+  const tokenUrl = new URL(requestUrl);
+  assert.equal(tokenUrl.origin + tokenUrl.pathname, "https://api-sg.aliexpress.com/rest/auth/token/refresh");
+  const query = Object.fromEntries(tokenUrl.searchParams);
+  const signature = query.sign;
+  delete query.sign;
   const form = new URLSearchParams(String(requestInit?.body));
-  assert.equal(form.get("refresh_token"), "old-refresh");
-  assert.equal(form.has("client_secret"), false);
+  assert.deepEqual(Object.fromEntries(form), { refresh_token: "old-refresh" });
+  assert.deepEqual(Object.keys(query).sort(), ["app_key", "sign_method", "timestamp"]);
+  assert.equal(signature, signAliExpressSystemParams("/auth/token/refresh", {
+    ...query,
+    refresh_token: "old-refresh",
+  }, oauthConfig.appSecret));
   assert.equal(credentials.accessToken, "new-access");
   assert.equal(credentials.refreshToken, "rotated-refresh");
 });

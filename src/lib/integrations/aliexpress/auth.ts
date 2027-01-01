@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { AliExpressCredentials, AliExpressTokenResponse } from "./types";
 import { AliExpressIntegrationError } from "./errors";
-import { signAliExpressParams } from "./signature";
+import { signAliExpressSystemParams } from "./signature";
 
 export const DEFAULT_ALIEXPRESS_TOKEN_URL = "https://api-sg.aliexpress.com/rest/auth/token/create";
 
@@ -12,6 +12,8 @@ export type AliExpressOAuthConfig = {
   authorizeUrl: string;
   tokenUrl: string;
   apiBaseUrl: string;
+  credentialSource?: "database" | "environment";
+  storedCredentialsMatchEnvironment?: boolean | null;
 };
 
 type TokenParameters = Record<string, string>;
@@ -49,13 +51,26 @@ export function aliExpressOAuthCookieOptions(requestUrl: string) {
 export async function aliexpressConfig() {
   const { readAliExpressStoredCredentials } = await import("./vault");
   const stored = await readAliExpressStoredCredentials();
-  const appKey = stored?.appKey || process.env.ALIEXPRESS_APP_KEY?.trim();
-  const appSecret = stored?.appSecret || process.env.ALIEXPRESS_APP_SECRET?.trim();
+  const environmentAppKey = process.env.ALIEXPRESS_APP_KEY?.trim();
+  const environmentAppSecret = process.env.ALIEXPRESS_APP_SECRET?.trim();
+  const appKey = stored?.appKey || environmentAppKey;
+  const appSecret = stored?.appSecret || environmentAppSecret;
   const callbackUrl = stored?.callbackUrl || process.env.ALIEXPRESS_CALLBACK_URL?.trim() || "https://control.matjark.store/api/integrations/aliexpress/callback";
   const authorizeUrl = process.env.ALIEXPRESS_OAUTH_AUTHORIZE_URL?.trim() || "https://api-sg.aliexpress.com/oauth/authorize";
   const tokenUrl = normalizeAliExpressTokenEndpoint(process.env.ALIEXPRESS_OAUTH_TOKEN_URL);
   const apiBaseUrl = process.env.ALIEXPRESS_API_BASE_URL?.trim() || "https://api-sg.aliexpress.com/sync";
-  return { appKey, appSecret, callbackUrl, authorizeUrl, tokenUrl, apiBaseUrl };
+  return {
+    appKey,
+    appSecret,
+    callbackUrl,
+    authorizeUrl,
+    tokenUrl,
+    apiBaseUrl,
+    credentialSource: stored ? "database" as const : "environment" as const,
+    storedCredentialsMatchEnvironment: stored && environmentAppKey && environmentAppSecret
+      ? stored.appKey === environmentAppKey && stored.appSecret === environmentAppSecret
+      : null,
+  };
 }
 
 export async function requireAliExpressCredentials(): Promise<AliExpressOAuthConfig> {
@@ -173,24 +188,64 @@ function tokenCredentials(data: AliExpressTokenResponse, now: number): AliExpres
   };
 }
 
+function systemSignaturePath(endpoint: string) {
+  const pathname = new URL(endpoint).pathname;
+  const path = pathname.replace(/^\/rest(?=\/auth\/token\/(?:create|refresh)$)/, "");
+  if (path !== "/auth/token/create" && path !== "/auth/token/refresh") {
+    throw new AliExpressIntegrationError("ALIEXPRESS_TOKEN_ENDPOINT_INVALID");
+  }
+  return path;
+}
+
+function providerMessage(value: unknown) {
+  if (typeof value !== "string") return undefined;
+  return value
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/((?:app[_-]?secret|access[_-]?token|refresh[_-]?token|authorization[_-]?code|code|sign)\s*[=:]\s*)[^&\s,;]+/gi, "$1[redacted]")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .trim()
+    .slice(0, 240) || undefined;
+}
+
 export async function requestAliExpressToken(
   endpoint: string,
   parameters: TokenParameters,
-  config: Pick<AliExpressOAuthConfig, "appKey" | "appSecret">,
+  config: Pick<AliExpressOAuthConfig, "appKey" | "appSecret" | "credentialSource" | "storedCredentialsMatchEnvironment">,
   fetcher: Fetcher = fetch,
 ): Promise<AliExpressCredentials> {
-  const signedParameters = {
+  const signaturePath = systemSignaturePath(endpoint);
+  const tokenParameters = {
     app_key: config.appKey,
     timestamp: Date.now().toString(),
     sign_method: "sha256",
     ...parameters,
   };
-  const form = new URLSearchParams(signedParameters);
-  form.set("sign", signAliExpressParams(signedParameters, config.appSecret, "hmac-sha256"));
+  const signature = signAliExpressSystemParams(signaturePath, tokenParameters, config.appSecret);
+  const systemParameters = {
+    app_key: tokenParameters.app_key,
+    timestamp: tokenParameters.timestamp,
+    sign_method: tokenParameters.sign_method,
+    sign: signature,
+  };
+  const requestUrl = new URL(endpoint);
+  requestUrl.search = new URLSearchParams(systemParameters).toString();
+  const form = new URLSearchParams(parameters);
+  console.info("matjark_aliexpress_token_request", JSON.stringify({
+    endpoint: `${requestUrl.host}${requestUrl.pathname}`,
+    signaturePath,
+    method: "POST",
+    queryFields: Object.keys(systemParameters).sort(),
+    bodyFields: Object.keys(parameters).sort(),
+    appKeyPresent: Boolean(config.appKey),
+    appSecretPresent: Boolean(config.appSecret),
+    credentialSource: config.credentialSource,
+    storedCredentialsMatchEnvironment: config.storedCredentialsMatchEnvironment,
+    timestampFormat: "unix-milliseconds",
+  }));
 
   let response: Response;
   try {
-    response = await fetcher(endpoint, {
+    response = await fetcher(requestUrl.toString(), {
       method: "POST",
       headers: {
         accept: "application/json",
@@ -230,12 +285,15 @@ export async function requestAliExpressToken(
   const finalTraceId = traceId || candidateTraceId;
   const apiCode = data?.error_code ?? data?.errorCode
     ?? (data?.code !== undefined && String(data.code) !== "0" ? data.code : undefined);
+  const rawProviderMessage = data?.message ?? data?.error_msg ?? data?.error_description ?? data?.errorMessage;
+  const safeProviderMessage = providerMessage(rawProviderMessage);
   const providerCode = typeof apiCode === "string" || typeof apiCode === "number"
     ? String(apiCode).slice(0, 64)
     : undefined;
   const details = {
     httpStatus: response.status,
     providerCode,
+    providerMessage: safeProviderMessage,
     contentType: contentType.slice(0, 100),
   };
   if (response.status === 404) {

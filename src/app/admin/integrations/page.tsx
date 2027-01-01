@@ -222,12 +222,15 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
   const providerCode = typeof params.provider_code === "string" && /^[A-Z0-9_.:-]{1,64}$/i.test(params.provider_code)
     ? params.provider_code
     : null;
+  const providerMessage = typeof params.provider_message === "string"
+    ? params.provider_message.slice(0, 240)
+    : null;
   const integrationMessage = integration === "token-exchange-failed"
     ? oauthCode === "ALIEXPRESS_TOKEN_INVALIDCODE"
       ? "انتهت صلاحية رمز التفويض أو استُخدم سابقًا. ابدأ التفويض من جديد؛ لا يمكن إعادة استخدام الرمز."
       : oauthCode === "ALIEXPRESS_TOKEN_HTTP_404"
-        ? `لم تُعثر AliExpress على نقطة تبادل التوكن${providerCode ? ` (رمز المزود: ${providerCode})` : ""}. تحقّق من عنوان endpoint وبيئة API في Control ثم ابدأ التفويض برمز جديد.`
-      : `تعذر تبادل رمز AliExpress${oauthCode ? ` (${oauthCode})` : ""}. تحقق من إعدادات التطبيق ثم أعد التفويض.`
+        ? `لم تُعثر AliExpress على نقطة تبادل التوكن${providerCode ? ` (رمز المزود: ${providerCode})` : ""}. تحقّق من عنوان endpoint وبيئة API في Control ثم ابدأ التفويض برمز جديد.${providerMessage ? ` ${providerMessage}` : ""}`
+      : `تعذر تبادل رمز AliExpress${oauthCode ? ` (${oauthCode})` : ""}${providerCode ? ` · ${providerCode}` : ""}. ${providerMessage || "تحقق من إعدادات التطبيق ثم أعد التفويض."}`
     : messages[integration] ?? `نتيجة التكامل: ${integration}`;
 
   return (

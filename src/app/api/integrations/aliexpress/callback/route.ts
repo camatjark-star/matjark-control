@@ -120,6 +120,7 @@ export async function GET(request: NextRequest) {
         code,
         http_status: details?.httpStatus,
         provider_code: details?.providerCode,
+        provider_message: details?.providerMessage,
         content_type: details?.contentType,
         request_id: requestId,
         trace_id: traceId,
@@ -129,8 +130,12 @@ export async function GET(request: NextRequest) {
     const providerCode = details?.providerCode && /^[A-Z0-9_.:-]{1,64}$/i.test(details.providerCode)
       ? `&provider_code=${encodeURIComponent(details.providerCode)}`
       : "";
-    const response = user ? NextResponse.redirect(new URL(`${destination}${providerCode}`, request.url))
-      : NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(`${destination}${providerCode}`)}`, request.url));
+    const providerMessage = details?.providerMessage
+      ? `&provider_message=${encodeURIComponent(details.providerMessage)}`
+      : "";
+    const diagnosticDestination = `${destination}${providerCode}${providerMessage}`;
+    const response = user ? NextResponse.redirect(new URL(diagnosticDestination, request.url))
+      : NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(diagnosticDestination)}`, request.url));
     return clearOAuthCookies(response);
   }
 }
