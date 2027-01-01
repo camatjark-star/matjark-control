@@ -26,12 +26,12 @@ export default function Loading() {
         />
 
         <div className="loading-logo-stage relative grid h-36 w-full place-items-center">
-          <span className="loading-logo relative block aspect-[14/5] w-48 sm:w-56">
+          <span className="loading-logo relative block aspect-square w-36 sm:w-40">
             <Image
-              src="/brand/logo-full.webp"
+              src="/brand/admin-merchant-icon.png"
               alt="متجرك"
               fill
-              sizes="(max-width: 640px) 192px, 224px"
+              sizes="(max-width: 640px) 144px, 160px"
               loading="eager"
               className="loading-logo-image object-contain"
             />

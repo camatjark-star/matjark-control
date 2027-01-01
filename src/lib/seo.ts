@@ -47,7 +47,7 @@ export const DEFAULT_PUBLIC_SEO: PublicSeoSettings = {
 export const DEFAULT_PUBLIC_PLATFORM: PublicPlatformSettings = {
   app_name: "متجرك",
   description: "سوق يجمعك بالمتاجر المحلية في مكان واحد.",
-  logo_url: "/brand/logo-full.png",
+  logo_url: "/brand/admin-merchant-icon.png",
   icon_url: "/icons/icon-192x192.png",
   seo: DEFAULT_PUBLIC_SEO,
   contact: {

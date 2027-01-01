@@ -42,7 +42,7 @@ export default async function MerchantLayout({ children }: { children: React.Rea
   return <div className="mx-auto max-w-7xl px-3 pb-24 pt-3 sm:px-4 sm:pt-6 lg:px-8 lg:pb-6">
     <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl bg-[#eef5df] p-3 sm:mb-5 sm:gap-4 sm:p-4">
       <div className="flex min-w-0 items-center gap-3 sm:gap-4">
-        <BrandLogo compact src={platform.logo_url} alt={platform.app_name}/>
+        <BrandLogo compact src="/brand/admin-merchant-icon.png" alt={platform.app_name}/>
         <div className="min-w-0">
           <p className="text-[11px] font-bold text-[#64852e] sm:text-xs">لوحة التاجر</p>
           <p className="mt-0.5 truncate text-sm font-black sm:mt-1 sm:text-lg">{vendor.business_name}</p>

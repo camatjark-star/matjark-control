@@ -1,7 +1,10 @@
+import Image from "next/image";
+
 export function PageLoading({ compact = false }: { compact?: boolean }) {
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-6 lg:px-8" aria-busy="true" role="status" aria-label="جارٍ تحميل الصفحة">
       <div className="animate-pulse rounded-2xl border border-[var(--line)] bg-[var(--surface-raised)] p-4">
+        <Image src="/brand/admin-merchant-icon.png" alt="" aria-hidden width={40} height={40} className="mb-4 h-10 w-10 rounded-xl object-contain" />
         <div className="h-6 w-48 rounded-lg bg-[var(--surface-muted)]" />
         {!compact ? (
           <>
