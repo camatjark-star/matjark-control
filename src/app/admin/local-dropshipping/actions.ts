@@ -13,6 +13,8 @@ import { parsePendingLocalSupplierCredential } from "@/lib/integrations/local-su
 import { getLocalSupplierDispatchBlockReason } from "@/lib/integrations/local-suppliers/dispatch-eligibility";
 import { isLocalSupplierVariantAvailable, resolveLocalSupplierVariantCost } from "@/lib/integrations/local-suppliers/publication";
 import { hydrateSafkaProducts, matchLocalCategoryId, mergeReviewedVariantCosts, providerProductUpsertRow, resolveLocalCategoryId } from "@/lib/integrations/local-suppliers/catalog";
+import { readMsweqCredentials } from "@/lib/integrations/local-suppliers/credentials";
+import { createMsweqClient, normalizeMsweqProduct, validateMsweqCredentials, MsweqApiError } from "@/lib/integrations/local-suppliers/msweq";
 
 function field(form: FormData, name: string, max = 500) {
   return String(form.get(name) ?? "").trim().slice(0, max);
@@ -199,6 +201,222 @@ export async function saveSafkaApiKey(form: FormData) {
   connectionResultRedirect(form, "credential-saved");
 }
 
+export async function saveMsweqCredentials(form: FormData) {
+  const { user } = await requireAdminPermission("system.manage", field(form, "return_to", 20) === "integrations" ? "/admin/integrations" : "/admin/local-dropshipping");
+  const credentials = validateMsweqCredentials(form.get("api_key"), form.get("signing_secret"));
+  if (!credentials) connectionResultRedirect(form, "msweq-credential-invalid");
+  const webhookUrl = appOrigins.control + "/api/integrations/msweq/webhook";
+  const admin = createAdminClient();
+  if (!admin) connectionResultRedirect(form, "service-unavailable");
+  let encrypted: Buffer;
+  try {
+    encrypted = encryptProviderSecret(JSON.stringify({ ...credentials, webhookUrl })) ?? Buffer.alloc(0);
+    if (!encrypted.length) throw new Error("empty");
+  } catch {
+    connectionResultRedirect(form, "encryption-unavailable");
+  }
+  const { error } = await admin.from("local_dropship_credentials").upsert({
+    provider_id: "msweq",
+    api_key_ciphertext: encrypted.toString("base64"),
+    updated_by: user.id,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "provider_id" });
+  if (error) connectionResultRedirect(form, "msweq-credential-save-failed");
+  await admin.from("local_dropship_providers").update({
+    integration_status: "needs_configuration",
+    public_status_message: "حُفظت مفاتيح Msweq مشفرة؛ يلزم اختبار /me وإعداد عنوان Webhook.",
+    last_error_code: null,
+    updated_at: new Date().toISOString(),
+  }).eq("id", "msweq");
+  revalidatePath("/admin/local-dropshipping");
+  revalidatePath("/admin/integrations");
+  connectionResultRedirect(form, "msweq-credentials-saved");
+}
+
+export async function testMsweqConnection(form: FormData) {
+  const { user } = await requireAdminPermission("system.manage", field(form, "return_to", 20) === "integrations" ? "/admin/integrations" : "/admin/local-dropshipping");
+  const admin = createAdminClient();
+  if (!admin) connectionResultRedirect(form, "service-unavailable");
+  const startedAt = performance.now();
+  try {
+    const credentials = await readMsweqCredentials();
+    const api = createMsweqClient(credentials);
+    const [me, zones, stock, products] = await Promise.all([
+      api.getMe(),
+      api.getShippingZones(),
+      api.getStock(),
+      api.listProducts(1),
+    ]);
+    const connection = me?.connection && typeof me.connection === "object" ? me.connection as Record<string, unknown> : null;
+    if (!connection || typeof connection.connection_id !== "string" && typeof connection.connection_id !== "number") {
+      throw new MsweqApiError("msweq_connection_response_invalid", false);
+    }
+    const { data: verifiedProvider, error: providerUpdateError } = await admin.from("local_dropship_providers").update({
+      integration_status: "connected",
+      public_status_message: `اتصال موثق · Msweq نشط بوضع ${connection.mode === "live" ? "التشغيل" : "التجربة"}؛ الشحن والمخزون متاحان للاختبار.`,
+      last_verified_at: new Date().toISOString(),
+      last_error_code: null,
+      updated_at: new Date().toISOString(),
+    }).eq("id", "msweq").select("id").maybeSingle();
+    if (providerUpdateError || !verifiedProvider) throw new MsweqApiError("msweq_connection_status_save_failed", false);
+    await admin.from("local_dropship_sync_runs").insert({
+      provider_id: "msweq",
+      operation: "connection_test",
+      status: "completed",
+      imported_count: 0,
+      updated_count: 0,
+      error_count: 0,
+      response_time_ms: Math.max(0, Math.round(performance.now() - startedAt)),
+      metadata: {
+        mode: typeof connection.mode === "string" ? connection.mode : null,
+        stock_items: stock.length,
+        shipping_zones: zones.length,
+        first_page_products: products.products.length,
+        webhook_url: credentials.webhookUrl,
+      },
+      requested_by: user.id,
+      completed_at: new Date().toISOString(),
+    });
+  } catch (error) {
+    const code = error instanceof MsweqApiError ? error.code : error instanceof Error ? error.message : "msweq_connection_failed";
+    await admin.from("local_dropship_providers").update({
+      integration_status: "error",
+      public_status_message: "تعذر اختبار اتصال Msweq.",
+      last_error_code: code.slice(0, 80),
+      updated_at: new Date().toISOString(),
+    }).eq("id", "msweq");
+    await admin.from("local_dropship_sync_runs").insert({
+      provider_id: "msweq",
+      operation: "connection_test",
+      status: "failed",
+      error_count: 1,
+      response_time_ms: Math.max(0, Math.round(performance.now() - startedAt)),
+      safe_error_code: code.slice(0, 80),
+      requested_by: user.id,
+      completed_at: new Date().toISOString(),
+    });
+    connectionResultRedirect(form, "msweq-connection-failed");
+  }
+  revalidatePath("/admin/local-dropshipping");
+  revalidatePath("/admin/integrations");
+  connectionResultRedirect(form, "msweq-connection-ok");
+}
+
+export async function syncMsweqCatalog(form: FormData) {
+  const { db, user } = await requireAdminPermission("catalog.manage", field(form, "return_to", 20) === "integrations" ? "/admin/integrations" : "/admin/local-dropshipping");
+  const admin = createAdminClient();
+  if (!admin) connectionResultRedirect(form, "service-unavailable");
+  const startedAt = performance.now();
+  try {
+    const credentials = await readMsweqCredentials();
+    const api = createMsweqClient(credentials);
+    const stockItems = await api.getStock();
+    const stockBySku = new Map(stockItems.map((item) => [item.sku, item.available]));
+    const products: unknown[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await api.listProducts(100, cursor ?? undefined);
+      products.push(...page.products);
+      cursor = page.nextCursor;
+    } while (cursor);
+    const normalized = products.map(normalizeMsweqProduct).filter((product): product is NonNullable<typeof product> => Boolean(product));
+    const zones = await api.getShippingZones();
+    const shippingRows = zones.map((zone) => ({
+      provider_id: "msweq",
+      external_id: zone.code,
+      governorate_name: zone.name_en || zone.name,
+      governorate_name_ar: zone.name,
+      price: Number(zone.fee),
+      cities: [],
+      is_active: Number.isFinite(Number(zone.fee)) && Number(zone.fee) >= 0,
+      last_synced_at: new Date().toISOString(),
+    })).filter((row) => Number.isFinite(row.price));
+    if (shippingRows.length) {
+      const { error } = await admin.from("local_dropship_shipping_prices").upsert(shippingRows, { onConflict: "provider_id,external_id" });
+      if (error) throw new Error("MSWEQ_SHIPPING_SAVE_FAILED");
+    }
+
+    const { data: categories, error: categoriesError } = await admin.from("categories")
+      .select("id,name,slug").eq("is_active", true).is("parent_id", null);
+    if (categoriesError) throw new Error("MSWEQ_CATEGORIES_READ_FAILED");
+    let imported = 0;
+    let updated = 0;
+    for (const product of normalized) {
+      const stock = stockBySku.size
+        ? product.variants.reduce((sum, variant) => sum + (stockBySku.get(variant._id) ?? variant.stock_quantity ?? 0), 0)
+        : product.manual_stock_quantity;
+      const variants = product.variants.map((variant) => ({
+        ...variant,
+        stock_quantity: stockBySku.get(variant._id) ?? variant.stock_quantity ?? 0,
+        is_available: (stockBySku.get(variant._id) ?? 0) > 0,
+      }));
+      const categoryId = resolveLocalCategoryId(null, null, product.category_name, categories ?? []);
+      const { data: existing } = await admin.from("local_dropship_products")
+        .select("id,supplier_cost_egp,manual_stock_quantity,variants,source_payload,source_status")
+        .eq("provider_id", "msweq").eq("external_product_id", product.external_product_id).maybeSingle();
+      const merged = {
+        ...product,
+        manual_stock_quantity: stock,
+        variants,
+        category_id: categoryId,
+        provider_available: variants.some((variant) => variant.is_available),
+        source_payload: {
+          ...product.source_payload,
+          stock_synced_at: new Date().toISOString(),
+        },
+      };
+      const { data: saved, error } = await admin.from("local_dropship_products")
+        .upsert({
+          ...merged,
+          supplier_cost_egp: existing?.supplier_cost_egp ?? merged.supplier_cost_egp,
+          source_status: existing?.source_status === "published" ? "published" : "review",
+        }, { onConflict: "provider_id,external_product_id" })
+        .select("id").maybeSingle();
+      if (error || !saved) throw new Error("MSWEQ_CATALOG_SAVE_FAILED");
+      if (existing) updated += 1;
+      else imported += 1;
+      if (categoryId) await db.rpc("set_local_dropship_product_category", { p_source_product_id: saved.id, p_category_id: categoryId });
+    }
+    const { data: verifiedProvider, error: providerUpdateError } = await admin.from("local_dropship_providers").update({
+      integration_status: "connected",
+      last_sync_at: new Date().toISOString(),
+      last_verified_at: new Date().toISOString(),
+      public_status_message: "اتصال موثق · اكتملت مزامنة كتالوج ومخزون Msweq؛ راجع واعتمد التكلفة والتوفر.",
+      last_error_code: null,
+      updated_at: new Date().toISOString(),
+    }).eq("id", "msweq").select("id").maybeSingle();
+    if (providerUpdateError || !verifiedProvider) throw new Error("MSWEQ_CONNECTION_STATUS_SAVE_FAILED");
+    await admin.from("local_dropship_sync_runs").insert({
+      provider_id: "msweq",
+      operation: "product_sync",
+      status: "completed",
+      imported_count: imported,
+      updated_count: updated,
+      error_count: 0,
+      response_time_ms: Math.max(0, Math.round(performance.now() - startedAt)),
+      metadata: { product_count: normalized.length, stock_items: stockItems.length, shipping_zones: shippingRows.length },
+      requested_by: user.id,
+      completed_at: new Date().toISOString(),
+    });
+  } catch (error) {
+    const code = error instanceof MsweqApiError ? error.code : error instanceof Error ? error.message : "msweq_catalog_sync_failed";
+    await admin.from("local_dropship_sync_runs").insert({
+      provider_id: "msweq",
+      operation: "product_sync",
+      status: "failed",
+      error_count: 1,
+      safe_error_code: code.slice(0, 80),
+      requested_by: user.id,
+      completed_at: new Date().toISOString(),
+    });
+    connectionResultRedirect(form, "msweq-sync-failed");
+  }
+  revalidatePath("/admin/local-dropshipping");
+  revalidatePath("/admin/local-dropshipping/products");
+  revalidatePath("/admin/integrations");
+  connectionResultRedirect(form, "msweq-sync-ok");
+}
+
 export async function savePendingLocalSupplierCredential(form: FormData) {
   const { user } = await requireAdminPermission("system.manage", field(form, "return_to", 20) === "integrations" ? "/admin/integrations" : "/admin/local-dropshipping");
   const credential = parsePendingLocalSupplierCredential(form.get("provider_id"), form.get("api_key"));
@@ -244,7 +462,8 @@ export async function testSafkaConnection(form: FormData) {
     const page = await api.listProducts(1, 1);
     productCount = page.totalItems;
     status = "completed";
-    await admin.from("local_dropship_providers").update({ integration_status: "connected", public_status_message: "نجح طلب قراءة المنتجات الرسمي؛ لم يُرسل أي طلب شراء.", last_verified_at: new Date().toISOString(), last_error_code: null, updated_at: new Date().toISOString() }).eq("id", "safka");
+    const { data: verifiedProvider, error: providerUpdateError } = await admin.from("local_dropship_providers").update({ integration_status: "connected", public_status_message: "اتصال موثق · نجح طلب قراءة المنتجات الرسمي؛ لم يُرسل أي طلب شراء.", last_verified_at: new Date().toISOString(), last_error_code: null, updated_at: new Date().toISOString() }).eq("id", "safka").select("id").maybeSingle();
+    if (providerUpdateError || !verifiedProvider) throw new Error("safka_connection_status_save_failed");
   } catch (error) {
     errorCode = error instanceof SafkaApiError ? error.code : error instanceof Error ? error.message : "safka_connection_failed";
     if (!/^(SAFKA_CREDENTIALS_|LOCAL_SUPPLIER_)/.test(errorCode)) errorCode = "safka_connection_failed";
@@ -854,6 +1073,130 @@ export async function dispatchSafkaSupplierOrder(form: FormData) {
     const uncertain = error instanceof SafkaApiError ? error.uncertain : true;
     const errorCode = error instanceof SafkaApiError ? error.code : "safka_order_dispatch_uncertain";
     await db.rpc("fail_local_dropship_order_dispatch", { p_order_id: supplierOrder.id, p_safe_error_code: errorCode, p_uncertain: uncertain });
+    adminUnavailableRedirect(uncertain ? "supplier-dispatch-manual-review" : "supplier-dispatch-rejected");
+  }
+  revalidatePath("/admin/local-dropshipping/orders");
+  revalidatePath(`/merchant/orders/${supplierOrder.order_id}`);
+  adminUnavailableRedirect("supplier-order-accepted");
+}
+
+export async function dispatchMsweqSupplierOrder(form: FormData) {
+  const { db } = await requireAdminPermission("orders.manage", "/admin/local-dropshipping/orders");
+  const supplierOrderId = field(form, "supplier_order_id", 40);
+  const governorateCode = field(form, "shipping_governorate_code", 60).toUpperCase();
+  let shippingFee: number | null;
+  try {
+    shippingFee = safeNumber(field(form, "provider_total", 32), "provider_total");
+  } catch {
+    adminUnavailableRedirect("dispatch-input-invalid");
+  }
+  if (!/^[0-9a-f-]{36}$/i.test(supplierOrderId) || !/^[A-Z]{2,10}$/.test(governorateCode) || shippingFee === null) {
+    adminUnavailableRedirect("dispatch-input-invalid");
+  }
+  const { data: supplierOrder, error: orderError } = await db
+    .from("local_dropship_orders")
+    .select("id,order_id,provider_id,status,external_order_id")
+    .eq("id", supplierOrderId)
+    .maybeSingle();
+  if (orderError || !supplierOrder || supplierOrder.provider_id !== "msweq") adminUnavailableRedirect("supplier-order-not-found");
+  if (supplierOrder.external_order_id || ["accepted", "preparing", "shipped", "delivered", "cancelled", "returned"].includes(supplierOrder.status)) {
+    adminUnavailableRedirect("duplicate-send-blocked");
+  }
+  const admin = createAdminClient();
+  if (!admin) adminUnavailableRedirect("service-unavailable");
+  const [{ data: order, error: orderReadError }, { data: items, error: itemsError }, { data: provider, error: providerError }] = await Promise.all([
+    admin.from("orders").select("id,customer_id,address_id,order_number,notes,status,payment_status,payment_method").eq("id", supplierOrder.order_id).maybeSingle(),
+    admin.from("local_dropship_order_items").select("external_product_id,external_variant_id,quantity,customer_unit_price").eq("supplier_order_id", supplierOrder.id),
+    admin.from("local_dropship_providers").select("customer_cod_supported").eq("id", "msweq").maybeSingle(),
+  ]);
+  if (orderReadError || itemsError || providerError || !order || !provider || !items?.length || items.some((item) => !item.external_variant_id)) {
+    adminUnavailableRedirect("supplier-order-needs-review");
+  }
+  const dispatchBlockReason = getLocalSupplierDispatchBlockReason({
+    orderStatus: order.status,
+    paymentStatus: order.payment_status,
+    paymentMethod: order.payment_method,
+    customerCodSupported: provider.customer_cod_supported,
+  });
+  if (dispatchBlockReason) {
+    adminUnavailableRedirect(dispatchBlockReason === "order_cancelled" ? "supplier-order-cancelled"
+      : dispatchBlockReason === "payment_reversed" ? "supplier-order-payment-reversed"
+        : dispatchBlockReason === "payment_not_confirmed" ? "supplier-order-payment-not-confirmed"
+          : "supplier-cod-not-supported");
+  }
+  const [{ data: customer }, { data: address }] = await Promise.all([
+    admin.from("profiles").select("full_name,phone").eq("id", order.customer_id).maybeSingle(),
+    order.address_id ? admin.from("addresses").select("line1,line2,city,phone").eq("id", order.address_id).maybeSingle() : Promise.resolve({ data: null }),
+  ]);
+  const phone = String(address?.phone || customer?.phone || "").replace(/[()\s-]/g, "");
+  const city = String(address?.city || "").trim();
+  const addressLine = [address?.line1, address?.line2, city].map((part) => String(part ?? "").trim()).filter(Boolean).join("، ");
+  if (!customer?.full_name || !/^(\+20)?(010|011|012|015)\d{8}$/.test(phone) || city.length < 2 || addressLine.length < 8) {
+    adminUnavailableRedirect("customer-shipping-invalid");
+  }
+  const credentials = await readMsweqCredentials();
+  const api = createMsweqClient(credentials);
+  let stock;
+  try {
+    stock = await api.getStock();
+  } catch (error) {
+    const uncertain = error instanceof MsweqApiError ? error.uncertain : true;
+    await db.rpc("fail_local_dropship_order_dispatch", {
+      p_order_id: supplierOrder.id,
+      p_safe_error_code: error instanceof MsweqApiError ? error.code : "msweq_preflight_uncertain",
+      p_uncertain: uncertain,
+    });
+    adminUnavailableRedirect("supplier-preflight-failed");
+  }
+  const stockBySku = new Map(stock.map((item) => [item.sku, item.available]));
+  if (items.some((item) => (stockBySku.get(item.external_variant_id) ?? 0) < item.quantity)) {
+    adminUnavailableRedirect("supplier-stock-unavailable");
+  }
+  const { error: claimError } = await db.rpc("claim_local_dropship_order", {
+    p_order_id: supplierOrder.id,
+    p_shipping_governorate_id: governorateCode,
+    p_shipping_city_id: city,
+    p_provider_total: shippingFee,
+    p_provider_commission: 0,
+  });
+  if (claimError) adminUnavailableRedirect(claimError.code === "23505" ? "duplicate-send-blocked" : "supplier-order-claim-failed");
+  const externalId = `MATJARK-${supplierOrder.id}`;
+  const lines = items.map((item) => ({
+    sku: item.external_variant_id!,
+    qty: item.quantity,
+    unit_price: Number(item.customer_unit_price).toFixed(2),
+  }));
+  const itemsTotal = lines.reduce((sum, line) => sum + Number(line.unit_price) * line.qty, 0);
+  try {
+    const msweqOrder = await api.createOrder({
+      external_id: externalId,
+      customer_name: customer.full_name.trim(),
+      customer_phone: phone,
+      governorate: governorateCode,
+      city,
+      address: addressLine,
+      lines,
+      shipping_fee: shippingFee.toFixed(2),
+      discount: "0",
+      paid_online: false,
+      total: (itemsTotal + shippingFee).toFixed(2),
+      notes: [order.order_number, order.notes].filter(Boolean).join(" · ").slice(0, 300),
+    });
+    const { error } = await db.rpc("finish_local_dropship_order_dispatch", {
+      p_order_id: supplierOrder.id,
+      p_external_order_id: msweqOrder.number,
+      p_external_serial_number: msweqOrder.external_id,
+      p_response_metadata: msweqOrder as unknown as Record<string, unknown>,
+    });
+    if (error) adminUnavailableRedirect("supplier-response-save-failed");
+  } catch (error) {
+    const uncertain = error instanceof MsweqApiError ? error.uncertain : true;
+    const code = error instanceof MsweqApiError ? error.code : "msweq_order_dispatch_uncertain";
+    await db.rpc("fail_local_dropship_order_dispatch", {
+      p_order_id: supplierOrder.id,
+      p_safe_error_code: code,
+      p_uncertain: uncertain,
+    });
     adminUnavailableRedirect(uncertain ? "supplier-dispatch-manual-review" : "supplier-dispatch-rejected");
   }
   revalidatePath("/admin/local-dropshipping/orders");

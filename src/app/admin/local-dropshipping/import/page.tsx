@@ -2,10 +2,12 @@ import Image from "next/image";
 import Link from "next/link";
 import { requireAdminPermission } from "@/lib/auth";
 import { readSafkaApiKey } from "@/lib/integrations/local-suppliers/credentials";
-import { createLocalSupplierAdapter, type LocalSupplierId } from "@/lib/integrations/local-suppliers/adapter";
-import { SafkaApiError, type LocalSupplierProductInput } from "@/lib/integrations/local-suppliers/safka";
+import type { LocalSupplierId } from "@/lib/integrations/local-suppliers/adapter";
+import { createSafkaClient, SafkaApiError, type LocalSupplierProductInput } from "@/lib/integrations/local-suppliers/safka";
 import { hydrateSafkaProducts, matchLocalCategoryId } from "@/lib/integrations/local-suppliers/catalog";
-import { importSafkaProducts } from "@/app/admin/local-dropshipping/actions";
+import { importSafkaProducts, syncMsweqCatalog } from "@/app/admin/local-dropshipping/actions";
+import { readMsweqCredentials } from "@/lib/integrations/local-suppliers/credentials";
+import { createMsweqClient, normalizeMsweqProduct } from "@/lib/integrations/local-suppliers/msweq";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +15,7 @@ const providers: Array<{ id: LocalSupplierId; name: string; status: string }> = 
   { id: "safka", name: "صفقة Safqa", status: "يظهر الكتالوج بعد نجاح الاتصال" },
   { id: "taager", name: "تاجر Taager", status: "بانتظار API رسمي وبيانات وصول" },
   { id: "angazny", name: "أنجزني Angazny", status: "بانتظار API رسمي وبيانات وصول" },
-  { id: "msweq", name: "مسوق Msweq", status: "بانتظار API رسمي وبيانات وصول" },
+  { id: "msweq", name: "مسوق Msweq", status: "يتصل عبر partner/v1 ويزامن المخزون والشحن" },
 ];
 
 function messageForError(error: unknown) {
@@ -51,9 +53,9 @@ export default async function LocalDropshippingImportPage({ searchParams }: { se
 
   if (providerId === "safka") {
     try {
-      const adapter = createLocalSupplierAdapter(providerId, await readSafkaApiKey());
-      const result = await adapter.catalog.listProducts(pageNumber, 30, query);
-      products = await hydrateSafkaProducts(result.products, adapter.catalog.getProduct, 6);
+      const api = createSafkaClient(await readSafkaApiKey());
+      const result = await api.listProducts(pageNumber, 30, query);
+      products = await hydrateSafkaProducts(result.products, api.getProduct, 6);
       total = result.totalItems;
       pages = result.pages;
     } catch (error) {
@@ -63,6 +65,39 @@ export default async function LocalDropshippingImportPage({ searchParams }: { se
       const { data, error } = await db.from("categories").select("id,name,slug").eq("is_active", true).is("parent_id", null).order("sort_order");
       if (error) errorText = "تعذر تحميل تصنيفات Matjark، لذلك لم تُعرض المنتجات للاستيراد. أعد تحميل الصفحة أو تحقق من اتصال قاعدة البيانات.";
       else categories = data ?? [];
+    }
+  }
+  if (providerId === "msweq") {
+    try {
+      const api = createMsweqClient(await readMsweqCredentials());
+      const stock = await api.getStock();
+      const stockBySku = new Map(stock.map((item) => [item.sku, item.available]));
+      const rawProducts: unknown[] = [];
+      let cursor: string | null = null;
+      do {
+        const pageResult = await api.listProducts(100, cursor ?? undefined);
+        rawProducts.push(...pageResult.products);
+        cursor = pageResult.nextCursor;
+      } while (cursor);
+      products = rawProducts.map((raw) => normalizeMsweqProduct(raw)).filter((product): product is NonNullable<typeof product> => Boolean(product)).map((product) => ({
+        product: {
+          ...product,
+          variants: product.variants.map((variant) => ({
+            ...variant,
+            stock_quantity: stockBySku.get(variant._id) ?? variant.stock_quantity ?? 0,
+            is_available: (stockBySku.get(variant._id) ?? 0) > 0,
+          })),
+          manual_stock_quantity: product.variants.reduce((sum, variant) => sum + (stockBySku.get(variant._id) ?? variant.stock_quantity ?? 0), 0),
+        },
+        detailUnavailable: false,
+      }));
+      total = products.length;
+      pages = 1;
+      const { data, error } = await db.from("categories").select("id,name,slug").eq("is_active", true).is("parent_id", null).order("sort_order");
+      if (error) errorText = "تعذر تحميل تصنيفات Matjark للاستيراد.";
+      else categories = data ?? [];
+    } catch (error) {
+      errorText = error instanceof Error ? error.message : "تعذر تحميل كتالوج مسوق.";
     }
   }
   const detailUnavailableCount = products.filter((entry) => entry.detailUnavailable).length;
@@ -92,10 +127,10 @@ export default async function LocalDropshippingImportPage({ searchParams }: { se
       <button className="min-h-11 rounded-xl bg-[var(--brand-orange)] px-5 text-sm font-bold text-white">بحث في المورد</button>
     </form>
 
-    {providerId !== "safka" ? <div className="rounded-2xl border border-dashed border-[var(--line)] bg-white p-8 text-center"><h2 className="font-black">{provider.name}</h2><p className="mx-auto mt-2 max-w-xl text-sm leading-7 text-[var(--muted)]">لا توجد بيانات اتصال رسمية مؤكدة لهذا المورد بعد. أضف وثائق API وبيانات وصول معتمدة قبل تفعيل الاستيراد؛ لن نعرض منتجات تجريبية أو حالة اتصال وهمية.</p></div> : errorText ? <p role="alert" className="rounded-2xl border border-orange-200 bg-orange-50 p-5 text-sm leading-7">{errorText}</p> : <section className="grid gap-3">
+    {providerId !== "safka" && providerId !== "msweq" ? <div className="rounded-2xl border border-dashed border-[var(--line)] bg-white p-8 text-center"><h2 className="font-black">{provider.name}</h2><p className="mx-auto mt-2 max-w-xl text-sm leading-7 text-[var(--muted)]">لا توجد بيانات اتصال رسمية مؤكدة لهذا المورد بعد. أضف وثائق API وبيانات وصول معتمدة قبل تفعيل الاستيراد؛ لن نعرض منتجات تجريبية أو حالة اتصال وهمية.</p></div> : errorText ? <p role="alert" className="rounded-2xl border border-orange-200 bg-orange-50 p-5 text-sm leading-7">{errorText}</p> : <section className="grid gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-black">نتائج صفقة</h2><p className="text-xs text-[var(--muted)]">{total.toLocaleString("ar-EG")} منتج · الصفحة {pageNumber} من {pages}</p></div>
       {detailUnavailableCount ? <p role="status" className="rounded-xl bg-orange-50 p-3 text-xs leading-5">تعذر جلب التفاصيل المباشرة لـ{detailUnavailableCount} منتج. أعد تحميل الصفحة؛ لم تُعرض لها كمية تقديرية.</p> : null}
-      {products.length ? <form action={importSafkaProducts} className="grid gap-3">
+      {products.length ? <form action={providerId === "msweq" ? syncMsweqCatalog : importSafkaProducts} className="grid gap-3">
         <input type="hidden" name="q" value={query}/>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{products.map(({ product, detailUnavailable }) => {
           const imageUrl = product.images[0];
@@ -127,7 +162,7 @@ export default async function LocalDropshippingImportPage({ searchParams }: { se
             <div className="flex flex-wrap gap-2 text-[10px]"><span className="rounded-full bg-[var(--surface)] px-2 py-1">{product.variants.length} خيار</span><span className={`rounded-full px-2 py-1 ${product.provider_available ? "bg-[#eef5df] text-[#526d27]" : "bg-orange-50 text-orange-800"}`}>{product.provider_available ? "متاح لدى المورد" : "غير متاح حاليًا"}</span></div>
           </div>;
         })}</div>
-        <button className="min-h-11 rounded-xl bg-[var(--brand-orange)] px-5 text-sm font-bold text-white">استيراد المنتجات المحددة ومراجعتها</button>
+        <button className="min-h-11 rounded-xl bg-[var(--brand-orange)] px-5 text-sm font-bold text-white">{providerId === "msweq" ? "مزامنة المخزون والمنتجات إلى كتالوج المراجعة" : "استيراد المنتجات المحددة ومراجعتها"}</button>
       </form> : <p className="rounded-xl border border-dashed border-[var(--line)] bg-white p-8 text-center text-sm text-[var(--muted)]">لا توجد نتائج في هذه الصفحة.</p>}
       <div className="flex justify-between"><Link aria-disabled={pageNumber <= 1} href={`/admin/local-dropshipping/import?provider=${providerId}&page=${Math.max(1, pageNumber - 1)}&q=${encodeURIComponent(query)}`} className={`rounded-lg border border-[var(--line)] px-4 py-2 text-xs font-bold ${pageNumber <= 1 ? "pointer-events-none opacity-40" : ""}`}>السابق</Link><Link aria-disabled={pageNumber >= pages} href={`/admin/local-dropshipping/import?provider=${providerId}&page=${Math.min(pages, pageNumber + 1)}&q=${encodeURIComponent(query)}`} className={`rounded-lg border border-[var(--line)] px-4 py-2 text-xs font-bold ${pageNumber >= pages ? "pointer-events-none opacity-40" : ""}`}>التالي</Link></div>
     </section>}

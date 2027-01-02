@@ -40,7 +40,7 @@ export type SafkaProduct = {
 };
 
 export type LocalSupplierProductInput = {
-  provider_id: "safka";
+  provider_id: "safka" | "msweq";
   external_product_id: string;
   external_sku: string | null;
   name: { ar: string };

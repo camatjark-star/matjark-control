@@ -20,7 +20,8 @@ import { getMyStaffPermissions, requireAdminPermission } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { dropshippingProviders, type DropshippingProviderCode } from "@/lib/dropshipping/providers";
 import { ProviderConnectionActions, ProviderCredentialsForm } from "@/components/admin/provider-connection-forms";
-import { savePendingLocalSupplierCredential, saveSafkaApiKey, saveSafkaCodPolicy, startSafkaConnection, testSafkaConnection } from "@/app/admin/local-dropshipping/actions";
+import { savePendingLocalSupplierCredential, saveSafkaApiKey, saveSafkaCodPolicy, startSafkaConnection, testSafkaConnection, saveMsweqCredentials, testMsweqConnection, syncMsweqCatalog } from "@/app/admin/local-dropshipping/actions";
+import { getLocalSupplierStatus } from "@/lib/integrations/local-suppliers/status";
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +44,7 @@ const localPlatforms = [
   { id: "safka", name: "صفقة Safqa", icon: Store, setup: "يمكن ربط الحساب أو حفظ مفتاح Public API، ثم اختبار قراءة المنتجات ومزامنة الكتالوج." },
   { id: "taager", name: "تاجر Taager", icon: Boxes, setup: "تسجيل المورد وبياناته متاح؛ الربط الآلي ينتظر واجهة API موثقة من المنصة." },
   { id: "angazny", name: "أنجزني Angazny", icon: PackageCheck, setup: "تسجيل المورد وبياناته متاح؛ الربط الآلي ينتظر واجهة API موثقة من المنصة." },
-  { id: "msweq", name: "مسوق Msweq", icon: Globe2, setup: "تسجيل المورد وبياناته متاح؛ الربط الآلي ينتظر واجهة API موثقة من المنصة." },
+  { id: "msweq", name: "مسوق Msweq", icon: Globe2, setup: "اربط API Partner وWebhook، واختبر المخزون والمنتجات والإشعارات." },
 ] as const;
 
 const globalStyles: Record<DropshippingProviderCode, { icon: LucideIcon; mark: string; accent: string }> = {
@@ -106,13 +107,7 @@ function getGlobalStatus(
 }
 
 function getLocalStatus(id: string, state?: string): DisplayStatus {
-  if (id !== "safka") return { kind: "approval", label: "بانتظار اعتماد API" };
-  if (state === "connected") return { kind: "connected", label: "اتصال موثق" };
-  if (state === "error") return { kind: "error", label: "تعذر الاتصال" };
-  if (state === "paused") return { kind: "paused", label: "متوقف مؤقتًا" };
-  if (state === "testing") return { kind: "setup", label: "قيد الاختبار" };
-  if (state === "access_required") return { kind: "approval", label: "بانتظار صلاحية API" };
-  return { kind: "setup", label: statusLabels[state ?? ""] ?? "يحتاج إعدادًا" };
+  return getLocalSupplierStatus(id, state);
 }
 
 function StatusBadge({ status }: { status: DisplayStatus }) {
@@ -168,6 +163,13 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
     "cod-enabled": "تم حفظ سياسة تحصيل COD بعد التحقق.",
     "cod-disabled": "تم إيقاف تحصيل COD لهذا المورد.",
     "cod-policy-save-failed": "تعذر حفظ سياسة تحصيل COD.",
+    "msweq-credential-invalid": "صيغة مفتاح Msweq أو سر التوقيع غير صالحة.",
+    "msweq-credentials-saved": "حُفظت مفاتيح Msweq مشفرة؛ اختبر الاتصال ثم احفظ عنوان Webhook في صفحة الربط.",
+    "msweq-credential-save-failed": "تعذر حفظ مفاتيح Msweq المشفرة.",
+    "msweq-connection-ok": "نجح اختبار Msweq: المخزون والمنطقة والكتالوج متاحة رسميًا.",
+    "msweq-connection-failed": "فشل اختبار Msweq. راجع المفتاح ووضع الربط وحالة حساب المسوّق.",
+    "msweq-sync-ok": "اكتملت مزامنة كتالوج Msweq والمخزون ومناطق الشحن.",
+    "msweq-sync-failed": "تعذرت مزامنة Msweq؛ لم تُعلن المزامنة ناجحة.",
   };
   const admin = createAdminClient();
   const [globalResult, localResultQuery, aliexpressResult, codPartnerResult, localCredentialsResult] = await Promise.all([
@@ -339,6 +341,15 @@ export default async function IntegrationsPage({ searchParams }: { searchParams:
                   <form action={saveSafkaApiKey} className="grid gap-2"><input type="hidden" name="return_to" value="integrations"/><label className="grid gap-1 text-xs font-bold">مفتاح Safka Public API<input name="api_key" type="password" autoComplete="off" spellCheck={false} dir="ltr" minLength={8} maxLength={8192} required className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-sm font-mono" placeholder="الصق مفتاح Safka هنا"/></label><button type="submit" className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-xs font-bold">حفظ المفتاح مشفرًا</button></form>
                   <form action={testSafkaConnection}><input type="hidden" name="return_to" value="integrations"/><button className="min-h-10 w-full rounded-lg border border-[var(--line)] px-3 text-xs font-bold">اختبار الاتصال</button></form>
                   <form action={saveSafkaCodPolicy} className="grid gap-2 rounded-xl bg-[var(--surface)] p-3"><input type="hidden" name="return_to" value="integrations"/><label className="flex items-start gap-2 text-xs font-bold"><input name="customer_cod_supported" type="checkbox" defaultChecked={platform.row?.customer_cod_supported === true} className="mt-0.5 size-4 accent-[var(--brand-orange)]"/><span>تم التحقق من دعم المورد لتحصيل COD</span></label><label className="grid gap-1 text-[10px] font-bold">شروط التحصيل المؤكدة<textarea name="customer_cod_terms" rows={2} defaultValue={platform.row?.customer_cod_terms ?? ""} maxLength={1000} className="rounded-lg border border-[var(--line)] bg-white p-2 text-xs" placeholder="اكتب شروط المورد التي تم التحقق منها"/></label><button className="min-h-9 rounded-lg border border-[var(--line)] px-3 text-xs font-bold">حفظ سياسة التحصيل</button></form>
+                </> : platform.id === "msweq" ? <>
+                  <form action={saveMsweqCredentials} className="grid gap-2"><input type="hidden" name="return_to" value="integrations"/>
+                    <label className="grid gap-1 text-xs font-bold">Msweq API Key<input name="api_key" type="password" autoComplete="off" spellCheck={false} dir="ltr" required pattern="mpt_[0-9a-fA-F]{8}\.[A-Za-z0-9_-]+" maxLength={8192} className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-sm font-mono" placeholder="mpt_12345678..."/></label>
+                    <label className="grid gap-1 text-xs font-bold">Msweq Signing Secret<input name="signing_secret" type="password" autoComplete="off" spellCheck={false} dir="ltr" required pattern="pwh_.+" maxLength={8192} className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-sm font-mono" placeholder="pwh_..."/></label>
+                    <button type="submit" className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-xs font-bold">حفظ المفتاح وسر التوقيع مشفرين</button>
+                  </form>
+                  <p className="rounded-lg bg-[var(--surface)] p-2 text-[10px] leading-5 text-[var(--muted)]" dir="ltr">Webhook URL: https://control.matjark.store/api/integrations/msweq/webhook</p>
+                  <form action={testMsweqConnection}><input type="hidden" name="return_to" value="integrations"/><button className="min-h-10 w-full rounded-lg border border-[var(--line)] px-3 text-xs font-bold">اختبار الاتصال والمخزون</button></form>
+                  <form action={syncMsweqCatalog}><input type="hidden" name="return_to" value="integrations"/><button className="min-h-10 w-full rounded-lg border border-[var(--line)] px-3 text-xs font-bold">مزامنة الكتالوج والمخزون والشحن</button></form>
                 </> : <>
                   <form action={savePendingLocalSupplierCredential} className="grid gap-2"><input type="hidden" name="return_to" value="integrations"/><input type="hidden" name="provider_id" value={platform.id}/><label className="grid gap-1 text-xs font-bold">مفتاح API / رمز الوصول<input name="api_key" type="password" autoComplete="off" spellCheck={false} dir="ltr" maxLength={8192} required className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-sm font-mono"/></label><button type="submit" className="min-h-10 rounded-lg border border-[var(--line)] px-3 text-xs font-bold">حفظ بيانات الربط مشفرة</button></form>
                   <p className="text-[10px] leading-5 text-[var(--muted)]">اختبار الاتصال غير متاح قبل اعتماد API موثق.</p>

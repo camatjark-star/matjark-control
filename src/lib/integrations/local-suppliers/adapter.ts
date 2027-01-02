@@ -1,4 +1,5 @@
 import { createSafkaClient } from "@/lib/integrations/local-suppliers/safka";
+import { createMsweqClient, validateMsweqCredentials } from "@/lib/integrations/local-suppliers/msweq";
 
 export type LocalSupplierId = "safka" | "taager" | "angazny" | "msweq";
 export type PendingLocalSupplierId = Exclude<LocalSupplierId, "safka">;
@@ -26,6 +27,15 @@ export function createLocalSupplierAdapter(providerId: LocalSupplierId, credenti
   if (providerId === "safka") {
     if (!credential) throw new Error("SAFKA_CREDENTIALS_MISSING");
     return { providerId, catalog: createSafkaClient(credential) };
+  }
+  if (providerId === "msweq") {
+    if (!credential) throw new Error("MSWEQ_CREDENTIALS_MISSING");
+    let parsed: unknown;
+    try { parsed = JSON.parse(credential); } catch { throw new Error("MSWEQ_CREDENTIALS_UNREADABLE"); }
+    const record = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : null;
+    const credentials = validateMsweqCredentials(record?.apiKey, record?.signingSecret);
+    if (!credentials) throw new Error("MSWEQ_CREDENTIALS_UNREADABLE");
+    return { providerId, catalog: createMsweqClient(credentials) };
   }
   throw new LocalSupplierAccessRequired(providerId);
 }

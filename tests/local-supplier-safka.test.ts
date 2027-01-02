@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import test from "node:test";
 import { createSafkaClient, mergeSafkaProductDetails, normalizeSafkaProduct, SafkaApiError, validateSafkaApiKeyInput } from "../src/lib/integrations/local-suppliers/safka";
 import { createLocalSupplierAdapter, LocalSupplierAccessRequired, parsePendingLocalSupplierCredential } from "../src/lib/integrations/local-suppliers/adapter";
@@ -7,6 +8,111 @@ import { safeLocalSupplierImageUrl } from "../src/lib/integrations/local-supplie
 import { isLocalSupplierVariantAvailable, resolveLocalSupplierVariantCost } from "../src/lib/integrations/local-suppliers/publication";
 import { isLocalSupplierProductCustomerVisible } from "../src/lib/integrations/local-suppliers/publication-visibility";
 import { getLocalSupplierDispatchBlockReason } from "../src/lib/integrations/local-suppliers/dispatch-eligibility";
+import { createMsweqClient, normalizeMsweqProduct, validateMsweqCredentials, verifyMsweqSignature } from "../src/lib/integrations/local-suppliers/msweq";
+import { getLocalSupplierStatus } from "../src/lib/integrations/local-suppliers/status";
+
+test("successful supplier tests render as connected for Safka and Msweq", () => {
+  assert.deepEqual(getLocalSupplierStatus("safka", "connected"), { kind: "connected", label: "اتصال موثق" });
+  assert.deepEqual(getLocalSupplierStatus("msweq", "connected"), { kind: "connected", label: "اتصال موثق" });
+  assert.equal(getLocalSupplierStatus("msweq", "access_required").kind, "approval");
+  assert.equal(getLocalSupplierStatus("msweq", "error").label, "تعذر الاتصال");
+});
+
+test("Msweq credentials and webhook signing are server-only and validated", () => {
+  assert.ok(validateMsweqCredentials("mpt_1234abcd.ABC_def-123", "pwh_12345678"));
+  const secret = "pwh_test-signing-secret";
+  const body = Buffer.from("{\"id\":\"evt-1\",\"type\":\"ping\",\"data\":{\"message\":\"test\"}}");
+  const timestamp = Math.floor(Date.now() / 1000);
+  const expected = createHmac("sha256", secret).update(`${timestamp}.`).update(body).digest("hex");
+  assert.equal(verifyMsweqSignature(secret, body, `t=${timestamp},v1=${expected}`, timestamp), true);
+  assert.equal(verifyMsweqSignature(secret, body, `t=${timestamp - 301},v1=${expected}`, timestamp), false);
+});
+
+test("Msweq catalog normalization preserves SKU stock and cost", () => {
+  const product = normalizeMsweqProduct({
+    code: "1001",
+    name: "Winter velvet pyjama",
+    description: "Warm",
+    category: "Pyjamas",
+    status: "active",
+    images: ["https://cdn.example.com/a.jpg"],
+    variants: [
+      { sku: "1001-BLK-L", color: "Black", size: "L", cost_price: "300.00", min_price: "450.00", suggested_price: "499.00", available: 10, active: true },
+      { sku: "1001-BLK-XL", color: "Black", size: "XL", cost_price: "300.00", min_price: "450.00", suggested_price: "499.00", available: 0, active: true },
+    ],
+  });
+  assert.ok(product);
+  assert.equal(product.provider_id, "msweq");
+  assert.equal(product.external_product_id, "1001");
+  assert.equal(product.manual_stock_quantity, 10);
+  assert.equal(product.provider_available, true);
+  assert.equal(product.variants.length, 2);
+  assert.equal(product.variants[0].stock_quantity, 10);
+  assert.equal(product.variants[1].is_available, false);
+});
+
+test("Msweq client reads documented endpoints and sends bearer API key", async () => {
+  const calls: string[] = [];
+  const api = createMsweqClient({
+    apiKey: "mpt_1234abcd.ABC_def",
+    signingSecret: "pwh_test-signing-secret",
+  }, async (input) => {
+    calls.push(String(input));
+    const url = String(input);
+    if (url.includes("/shipping-zones")) return new Response(JSON.stringify({ ok: true, zones: [{ code: "CAI", name: "القاهرة", fee: "75.00" }] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url.includes("/stock")) return new Response(JSON.stringify({ ok: true, items: [{ sku: "1001-BLK-L", available: 10 }] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url.includes("/products")) return new Response(JSON.stringify({ ok: true, products: [], next_cursor: null }), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ ok: true, connection: { connection_id: "1", mode: "test" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  await api.getMe();
+  await api.getShippingZones();
+  await api.getStock();
+  await api.listProducts();
+  assert.equal(calls.some((url) => url.endsWith("/me")), true);
+  assert.equal(calls.some((url) => url.endsWith("/shipping-zones")), true);
+  assert.equal(calls.some((url) => url.endsWith("/stock")), true);
+  assert.equal(calls.some((url) => url.includes("/products?")), true);
+});
+
+test("Msweq order submission uses a stable external id and documented fields", async () => {
+  let requestUrl = "";
+  let requestInit: RequestInit | undefined;
+  const api = createMsweqClient({
+    apiKey: "mpt_1234abcd.ABC_def",
+    signingSecret: "pwh_test-signing-secret",
+  }, async (input, init) => {
+    requestUrl = String(input);
+    requestInit = init;
+    return new Response(JSON.stringify({
+      ok: true,
+      order: {
+        number: "K100001",
+        external_id: "MATJARK-ORDER-1",
+        status: "new",
+        cod_amount: "574.00",
+      },
+    }), { status: 201, headers: { "Content-Type": "application/json" } });
+  });
+  const order = await api.createOrder({
+    external_id: "MATJARK-ORDER-1",
+    customer_name: "عميل تجريبي",
+    customer_phone: "01012345678",
+    governorate: "CAI",
+    city: "Nasr City",
+    address: "12 Abbas El Akkad Street",
+    lines: [{ sku: "1001-BLK-L", qty: 1, unit_price: "499.00" }],
+    shipping_fee: "75.00",
+    discount: "0.00",
+    paid_online: false,
+  });
+  assert.equal(requestUrl, "https://msweq.com/api/partner/v1/orders");
+  assert.equal(requestInit?.method, "POST");
+  const body = JSON.parse(String(requestInit?.body));
+  assert.equal(body.external_id, "MATJARK-ORDER-1");
+  assert.equal(body.paid_online, false);
+  assert.deepEqual(body.lines, [{ sku: "1001-BLK-L", qty: 1, unit_price: "499.00" }]);
+  assert.equal(order.number, "K100001");
+});
 
 test("local supplier dispatch requires confirmed payment except for supported cash-on-delivery orders", () => {
   const base = {
